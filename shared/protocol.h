@@ -12,9 +12,16 @@ typedef enum { GSW_NET_ALL = 0, GSW_NET_INTERNET = 1, GSW_NET_NONE = 2 } GSW_NET
 
 typedef struct { unsigned int Command; } GSW_HEADER;
 
+typedef enum { GSW_LEVEL_MANUAL = 0, GSW_LEVEL_LISTED = 1, GSW_LEVEL_ALL = 2 } GSW_LEVEL;
+#define GSW_MAX_APPS 64
+
 typedef struct {
     GSW_HEADER Header;
     unsigned int NetMode;
+    unsigned int Level;
+    unsigned int Redirect;           /* redirect instead of block where no rule applies */
+    unsigned int RootLength;         /* 0 = redirection unavailable */
+    GSW_WCHAR Root[GSW_MAX_PATH];    /* store for redirected files */
     unsigned int Count;
     GSW_RULE Rules[1];
 } GSW_POLICY_MSG;

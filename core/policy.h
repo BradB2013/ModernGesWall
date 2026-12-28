@@ -16,19 +16,27 @@ typedef enum {
     GSW_CLASS_WRITABLE = 1, /* isolated: read and write      */
     GSW_CLASS_READONLY = 2, /* carve-out inside writable     */
     GSW_CLASS_SECRET = 3,   /* isolated: no access           */
-    GSW_CLASS_ISOLATE = 4   /* program that starts isolated  */
+    GSW_CLASS_ISOLATE = 4,  /* program that starts isolated  */
+    GSW_CLASS_REDIRECT = 5, /* writes go to a private copy   */
+    GSW_CLASS_NEVER = 6     /* program never isolated automatically */
 } GSW_CLASS;
 
 typedef struct {
     unsigned int Kind;
     unsigned int Class;
     unsigned int Length; /* characters in Path, no terminator */
+    unsigned int App;    /* 0 = all programs, otherwise an application's id */
+    unsigned int Net;    /* program rules: 0 = default, else GSW_NET_MODE + 1 */
     GSW_WCHAR Path[GSW_MAX_PATH];
 } GSW_RULE;
 
-/* Class of the longest rule of this kind that is a whole-component prefix of path. */
+/* Class of the longest rule of this kind that is a whole-component prefix of path.
+   The application's own rules win over rules for all programs. */
 GSW_CLASS GswClassify(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
-                      const GSW_WCHAR *path, unsigned int length);
+                      const GSW_WCHAR *path, unsigned int length, unsigned int app);
+/* Program rule for this image, or null. An application entry wins over a plain isolate line. */
+const GSW_RULE *GswFindProgram(const GSW_RULE *rules, unsigned int count,
+                               const GSW_WCHAR *path, unsigned int length);
 /* Non-zero if a restricting rule (not writable) lies strictly below path, so that
    renaming path would carry protected content away from its rule. */
 int GswHasRuleBeneath(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,

@@ -34,6 +34,11 @@ Rules are not saved across reboots; run `apply` again after loading.
 - A red frame marks the active window of an isolated program.
 - Tray: Settings screen and Untrusted files window.
 
+- Policy editor: per-application start mode, network and Allow / Read only / Deny / Redirect rules.
+- File redirection (off by default): changes go to private copies under %LOCALAPPDATA%\GswRedirect.
+  Limits: copies do not appear in the original folder's listings; renaming a new file over an
+  original is blocked; deleting a copy brings the original back; system drive only; 64 MB per file.
+
 ## Not yet equal to GeSWall
 - Keyboard logging and screen capture are not blocked.
 - Clipboard and window limits use job objects: they fail for processes already in another job
@@ -42,7 +47,7 @@ Rules are not saved across reboots; run `apply` again after loading.
 - Brokered escapes: COM servers, services, Task Scheduler, WMI, named pipes, ALPC.
 - Scripts and documents that carry the label (only executables are isolated by it).
 - DLLs loaded from labeled files into trusted processes.
-- Write redirection (virtualized copies), inbound network rules.
+- Registry redirection, merged folder listings, inbound network rules.
 - Tray UI, prompts, policy database, management console.
 - Elevated programs cannot be isolated; they are refused.
 - Labels are usually lost when a file is copied.

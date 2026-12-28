@@ -57,28 +57,66 @@ static int RegPath(const wchar_t *p, wchar_t *out, size_t cap)
     return 0;
 }
 
-/* Lines: "<verb> <path>" or "net all|internet|none"; # comments. */
+/* rule path in kernel form, or 0 */
+static size_t KernelPath(unsigned int kind, const wchar_t *arg, wchar_t *nt, size_t cap)
+{
+    wchar_t full[1024];
+    size_t len;
+    if (!ExpandEnvironmentStrings(arg, full, 1024)) return 0;
+    if (!(kind == GSW_KIND_REG ? RegPath(full, nt, cap) : FilePath(full, nt, cap))) return 0;
+    len = wcslen(nt);
+    if (len && nt[len - 1] == L'\\') nt[--len] = 0;
+    return len <= GSW_MAX_PATH ? len : 0;
+}
+
+static int NetMode(const wchar_t *arg)
+{
+    if (!wcscmp(arg, L"all")) return GSW_NET_ALL;
+    if (!wcscmp(arg, L"internet")) return GSW_NET_INTERNET;
+    if (!wcscmp(arg, L"none")) return GSW_NET_NONE;
+    return -1;
+}
+
+static GSW_RULE *AddRule(GSW_POLICY_MSG *msg, unsigned int kind, unsigned int cls, unsigned int app,
+                         const wchar_t *path, size_t len)
+{
+    GSW_RULE *r;
+    if (msg->Count == GSW_MAX_RULES || !len) return NULL;
+    r = &msg->Rules[msg->Count++];
+    r->Kind = kind;
+    r->Class = cls;
+    r->App = app;
+    r->Length = (unsigned int)len;
+    wmemcpy(r->Path, path, len);
+    return r;
+}
+
+/* Lines: "<verb> <value>", "app <always|never|normal> <program>" ... "end", # comments. */
 static void Apply(const wchar_t *file)
 {
     static const struct { const wchar_t *verb; GSW_KIND kind; GSW_CLASS cls; } verbs[] = {
         { L"writable", GSW_KIND_FILE, GSW_CLASS_WRITABLE }, { L"readonly", GSW_KIND_FILE, GSW_CLASS_READONLY },
-        { L"secret", GSW_KIND_FILE, GSW_CLASS_SECRET }, { L"isolate", GSW_KIND_PROGRAM, GSW_CLASS_ISOLATE },
-        { L"reg-writable", GSW_KIND_REG, GSW_CLASS_WRITABLE }, { L"reg-secret", GSW_KIND_REG, GSW_CLASS_SECRET },
+        { L"secret", GSW_KIND_FILE, GSW_CLASS_SECRET }, { L"redirect-path", GSW_KIND_FILE, GSW_CLASS_REDIRECT },
+        { L"isolate", GSW_KIND_PROGRAM, GSW_CLASS_ISOLATE },
+        { L"reg-writable", GSW_KIND_REG, GSW_CLASS_WRITABLE }, { L"reg-readonly", GSW_KIND_REG, GSW_CLASS_READONLY },
+        { L"reg-secret", GSW_KIND_REG, GSW_CLASS_SECRET },
     };
     size_t size = FIELD_OFFSET(GSW_POLICY_MSG, Rules) + GSW_MAX_RULES * sizeof(GSW_RULE);
     GSW_POLICY_MSG *msg = calloc(1, size);
-    wchar_t line[1024], full[1024], nt[1024];
+    wchar_t line[1024], nt[1024], store[MAX_PATH];
     FILE *f;
     int number = 0;
+    unsigned int app = 0, apps = 0;
+    GSW_RULE *program = NULL; /* rule of the app block being read */
 
     if (!msg || _wfopen_s(&f, file, L"rt, ccs=UTF-8")) Die(L"opening policy", GetLastError());
     msg->Header.Command = GSW_CMD_SET_POLICY;
     msg->NetMode = GSW_NET_INTERNET;
+    msg->Level = GSW_LEVEL_ALL;
 
     while (fgetws(line, 1024, f)) {
         wchar_t *verb = line, *arg;
         size_t i, len;
-        GSW_RULE *r;
         number++;
         line[wcscspn(line, L"\r\n")] = 0;
         while (*verb == L' ' || *verb == L'\t') verb++;
@@ -91,29 +129,56 @@ static void Apply(const wchar_t *file)
         /* enforced by user-mode job limits, not by the driver */
         if (!wcscmp(verb, L"clipboard") || !wcscmp(verb, L"windows")) {
             if (wcscmp(arg, L"block") && wcscmp(arg, L"allow")) goto bad;
-            continue;
-        }
-        if (!wcscmp(verb, L"net")) {
-            if (!wcscmp(arg, L"all")) msg->NetMode = GSW_NET_ALL;
-            else if (!wcscmp(arg, L"internet")) msg->NetMode = GSW_NET_INTERNET;
-            else if (!wcscmp(arg, L"none")) msg->NetMode = GSW_NET_NONE;
+        } else if (!wcscmp(verb, L"level")) {
+            if (!wcscmp(arg, L"manual")) msg->Level = GSW_LEVEL_MANUAL;
+            else if (!wcscmp(arg, L"listed")) msg->Level = GSW_LEVEL_LISTED;
+            else if (!wcscmp(arg, L"all")) msg->Level = GSW_LEVEL_ALL;
             else goto bad;
-            continue;
+        } else if (!wcscmp(verb, L"redirect")) {
+            if (!wcscmp(arg, L"on")) msg->Redirect = 1;
+            else if (!wcscmp(arg, L"off")) msg->Redirect = 0;
+            else goto bad;
+        } else if (!wcscmp(verb, L"net")) {
+            int mode = NetMode(arg);
+            if (mode < 0) goto bad;
+            if (program) program->Net = (unsigned int)mode + 1;
+            else msg->NetMode = (unsigned int)mode;
+        } else if (!wcscmp(verb, L"app")) {
+            wchar_t *path = arg + wcscspn(arg, L" \t");
+            GSW_CLASS cls;
+            if (program || !*path || apps == GSW_MAX_APPS) goto bad;
+            *path++ = 0;
+            while (*path == L' ' || *path == L'\t') path++;
+            if (!wcscmp(arg, L"always")) cls = GSW_CLASS_ISOLATE;
+            else if (!wcscmp(arg, L"never")) cls = GSW_CLASS_NEVER;
+            else if (!wcscmp(arg, L"normal")) cls = GSW_CLASS_DEFAULT;
+            else goto bad;
+            app = ++apps;
+            len = KernelPath(GSW_KIND_PROGRAM, path, nt, 1024);
+            program = AddRule(msg, GSW_KIND_PROGRAM, cls, app, nt, len);
+            if (!program) goto bad;
+        } else if (!wcscmp(verb, L"end")) {
+            if (!program) goto bad;
+            program = NULL;
+            app = 0;
+        } else {
+            for (i = 0; i < ARRAYSIZE(verbs) && wcscmp(verb, verbs[i].verb); i++) ;
+            if (i == ARRAYSIZE(verbs) || (program && verbs[i].kind == GSW_KIND_PROGRAM)) goto bad;
+            len = KernelPath(verbs[i].kind, arg, nt, 1024);
+            if (!AddRule(msg, verbs[i].kind, verbs[i].cls, app, nt, len)) goto bad;
         }
-        for (i = 0; i < ARRAYSIZE(verbs) && wcscmp(verb, verbs[i].verb); i++) ;
-        if (i == ARRAYSIZE(verbs) || msg->Count == GSW_MAX_RULES) goto bad;
-        if (!ExpandEnvironmentStrings(arg, full, 1024)) goto bad;
-        if (!(verbs[i].kind == GSW_KIND_REG ? RegPath(full, nt, 1024) : FilePath(full, nt, 1024))) goto bad;
-        len = wcslen(nt);
-        if (len && nt[len - 1] == L'\\') nt[--len] = 0;
-        if (!len || len > GSW_MAX_PATH) goto bad;
-        r = &msg->Rules[msg->Count++];
-        r->Kind = verbs[i].kind;
-        r->Class = verbs[i].cls;
-        r->Length = (unsigned int)len;
-        wmemcpy(r->Path, nt, len);
     }
+    if (program) goto bad;
     fclose(f);
+
+    /* the store for redirected files lives in the user's own profile */
+    if (ExpandEnvironmentStrings(L"%LOCALAPPDATA%\\GswRedirect", store, MAX_PATH)) {
+        CreateDirectory(store, NULL);
+        if (FilePath(store, nt, 1024) && wcslen(nt) < GSW_MAX_PATH) {
+            msg->RootLength = (unsigned int)wcslen(nt);
+            wmemcpy(msg->Root, nt, msg->RootLength);
+        }
+    }
     Send(msg, (DWORD)(FIELD_OFFSET(GSW_POLICY_MSG, Rules) + msg->Count * sizeof(GSW_RULE)), NULL, 0);
     wprintf(L"loaded %u rules\n", msg->Count);
     free(msg);

@@ -71,23 +71,34 @@ BOOLEAN ProcessIsElevated(PEPROCESS process)
 
 static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info)
 {
-    BOOLEAN isolate;
+    BOOLEAN isolate, inherited;
     PFLT_FILE_NAME_INFORMATION image;
+    ULONG cls = 0, app = 0, net = 0;
+    LONG level = gLevel;
+    HANDLE from;
 
     if (!info) { ProcRemove(pid); return; }
 
     /* either the named parent or the real creator passes isolation on */
-    isolate = ProcIsIsolated(info->ParentProcessId) ||
-              ProcIsIsolated(info->CreatingThreadId.UniqueProcess);
+    from = ProcIsIsolated(info->ParentProcessId) ? info->ParentProcessId : info->CreatingThreadId.UniqueProcess;
+    inherited = ProcIsIsolated(from);
+    isolate = inherited;
 
     /* normalized name, so short names match the rule */
-    if (!isolate && info->FileObject && NT_SUCCESS(FltGetFileNameInformationUnsafe(info->FileObject,
+    if (info->FileObject && NT_SUCCESS(FltGetFileNameInformationUnsafe(info->FileObject,
             NULL, FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &image))) {
-        isolate = PolicyClass(GSW_KIND_PROGRAM, &image->Name) == GSW_CLASS_ISOLATE;
+        PolicyProgram(&image->Name, &cls, &app, &net);
         FltReleaseFileNameInformation(image);
     }
-    if (!isolate && info->FileObject)
-        isolate = FileIsLabeled(info->FileObject);
+    if (inherited) {
+        /* an isolated parent's rules follow its children, so starting another listed
+           program cannot be used to borrow that program's permissions */
+        app = ProcApp(from);
+        net = ProcNet(from);
+    } else if (level != GSW_LEVEL_MANUAL && cls != GSW_CLASS_NEVER) {
+        isolate = cls == GSW_CLASS_ISOLATE ||
+                  (level == GSW_LEVEL_ALL && info->FileObject && FileIsLabeled(info->FileObject));
+    }
 
     if (isolate && ProcessIsElevated(process)) {
         info->CreationStatus = STATUS_ACCESS_DENIED;
@@ -97,8 +108,10 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
     /* if we cannot record an isolated process, do not let it run */
     if (!NT_SUCCESS(ProcSet(pid, isolate)) && isolate)
         info->CreationStatus = STATUS_INSUFFICIENT_RESOURCES;
-    else
+    else {
         ProcSetName(pid, info->ImageFileName);
+        ProcSetApp(pid, app, net);
+    }
 }
 
 static OB_PREOP_CALLBACK_STATUS PreHandle(PVOID context, POB_PRE_OPERATION_INFORMATION op)

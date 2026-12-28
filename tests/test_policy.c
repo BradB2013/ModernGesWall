@@ -5,13 +5,13 @@
 static unsigned int W(GSW_WCHAR *d, const char *s)
 { unsigned int n = 0; while (s[n]) { d[n] = (unsigned char)s[n]; n++; } return n; }
 
-static GSW_RULE R[8]; static unsigned int N; static int fails;
+static GSW_RULE R[16]; static unsigned int N; static int fails;
 static void Add(GSW_KIND k, GSW_CLASS c, const char *p)
 { R[N].Kind = k; R[N].Class = c; R[N].Length = W(R[N].Path, p); N++; }
 static void Check(const char *p, int write, int expect)
 {
     GSW_WCHAR w[GSW_MAX_PATH]; unsigned int n = W(w, p);
-    int got = GswAllowed(GswClassify(R, N, GSW_KIND_FILE, w, n), write);
+    int got = GswAllowed(GswClassify(R, N, GSW_KIND_FILE, w, n, 0), write);
     if (got != expect) { printf("FAIL %s write=%d got=%d\n", p, write, got); fails++; }
 }
 
@@ -36,6 +36,13 @@ int main(void)
         if (!GswHasRuleBeneath(R, N, GSW_KIND_FILE, w, n)) { puts("FAIL beneath"); fails++; }
         n = W(w, "\\v\\down");
         if (GswHasRuleBeneath(R, N, GSW_KIND_FILE, w, n)) { puts("FAIL partial beneath"); fails++; }
+    }
+    {
+        GSW_WCHAR w[GSW_MAX_PATH]; unsigned int n;
+        Add(GSW_KIND_FILE, GSW_CLASS_WRITABLE, "\\v\\docs\\app"); R[N - 1].App = 1;
+        n = W(w, "\\v\\docs\\app\\f");
+        if (GswClassify(R, N, GSW_KIND_FILE, w, n, 1) != GSW_CLASS_WRITABLE) { puts("FAIL app rule"); fails++; }
+        if (GswClassify(R, N, GSW_KIND_FILE, w, n, 2) != GSW_CLASS_SECRET) { puts("FAIL other app"); fails++; }
     }
     printf("%s\n", fails ? "FAILED" : "all policy tests passed");
     return fails != 0;

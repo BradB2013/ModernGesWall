@@ -25,6 +25,26 @@ static BOOLEAN FromIsolated(PFLT_CALLBACK_DATA data)
            ProcIsIsolated(ULongToHandle(FltGetRequestorProcessId(data)));
 }
 
+static NTSTATUS WriteLabel(PFILE_OBJECT file, BOOLEAN untrusted)
+{
+    UCHAR buf[sizeof(FILE_FULL_EA_INFORMATION) + sizeof(EA_NAME) + 1] = { 0 };
+    PFILE_FULL_EA_INFORMATION ea = (PFILE_FULL_EA_INFORMATION)buf;
+    ea->EaNameLength = sizeof(EA_NAME) - 1;
+    ea->EaValueLength = untrusted ? 1 : 0; /* an empty value removes the EA */
+    RtlCopyMemory(ea->EaName, EA_NAME, sizeof(EA_NAME));
+    if (untrusted) ea->EaName[sizeof(EA_NAME)] = 1;
+    return FsRtlSetKernelEaFile(file, ea,
+        FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + sizeof(EA_NAME) + ea->EaValueLength);
+}
+
+static void Label(PFILE_OBJECT file)
+{
+    /* best effort: volumes without EA support simply stay unlabeled */
+    (void)WriteLabel(file, TRUE);
+}
+
+#include "redirect.h"
+
 /* TRUE if allowed. Fails closed when the name cannot be obtained. */
 static BOOLEAN Check(PFLT_CALLBACK_DATA data, BOOLEAN wantsWrite, BOOLEAN wantsRead)
 {
@@ -34,7 +54,9 @@ static BOOLEAN Check(PFLT_CALLBACK_DATA data, BOOLEAN wantsWrite, BOOLEAN wantsR
     NTSTATUS status = FltGetFileNameInformation(data,
         FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info);
     if (!NT_SUCCESS(status)) return FALSE; /* fail closed */
-    cls = PolicyClass(GSW_KIND_FILE, &info->Name);
+    cls = PolicyClass(GSW_KIND_FILE, &info->Name,
+                      ProcApp(ULongToHandle(FltGetRequestorProcessId(data))));
+    if (InStore(&info->Name)) cls = GSW_CLASS_WRITABLE;
     ok = TRUE;
     if (wantsWrite) ok = (BOOLEAN)GswAllowed(cls, 1);
     if (ok && wantsRead) ok = (BOOLEAN)GswAllowed(cls, 0);
@@ -53,7 +75,6 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
     ACCESS_MASK access;
     ULONG options, disposition;
     BOOLEAN wantsWrite, wantsRead;
-    UNREFERENCED_PARAMETER(objs);
     UNREFERENCED_PARAMETER(ctx);
 
     if (FlagOn(data->Iopb->OperationFlags, SL_OPEN_PAGING_FILE) || !FromIsolated(data))
@@ -66,6 +87,13 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
     wantsWrite = (access & WRITE_ACCESS_BITS) != 0 || disposition != FILE_OPEN ||
                  (options & FILE_DELETE_ON_CLOSE) != 0;
     wantsRead = (access & READ_ACCESS_BITS) != 0;
+    /* may rewrite the request to point at a private copy */
+    if (!(options & (FILE_OPEN_BY_FILE_ID | FILE_DIRECTORY_FILE))) {
+        FLT_PREOP_CALLBACK_STATUS result;
+        if (Redirect(data, objs, access, options, disposition, wantsWrite, &result))
+            return result;
+    }
+
     /* by-ID opens have no path to match; complete-if-oplocked would deadlock the labeling */
     if ((options & FILE_OPEN_BY_FILE_ID) ||
         (wantsWrite && (options & FILE_COMPLETE_IF_OPLOCKED)) ||
@@ -75,24 +103,6 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
         return FLT_PREOP_COMPLETE;
     }
     return wantsWrite ? FLT_PREOP_SUCCESS_WITH_CALLBACK : FLT_PREOP_SUCCESS_NO_CALLBACK;
-}
-
-static NTSTATUS WriteLabel(PFILE_OBJECT file, BOOLEAN untrusted)
-{
-    UCHAR buf[sizeof(FILE_FULL_EA_INFORMATION) + sizeof(EA_NAME) + 1] = { 0 };
-    PFILE_FULL_EA_INFORMATION ea = (PFILE_FULL_EA_INFORMATION)buf;
-    ea->EaNameLength = sizeof(EA_NAME) - 1;
-    ea->EaValueLength = untrusted ? 1 : 0; /* an empty value removes the EA */
-    RtlCopyMemory(ea->EaName, EA_NAME, sizeof(EA_NAME));
-    if (untrusted) ea->EaName[sizeof(EA_NAME)] = 1;
-    return FsRtlSetKernelEaFile(file, ea,
-        FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + sizeof(EA_NAME) + ea->EaValueLength);
-}
-
-static void Label(PFILE_OBJECT file)
-{
-    /* best effort: volumes without EA support simply stay unlabeled */
-    (void)WriteLabel(file, TRUE);
 }
 
 /* administrator request from the control port */
@@ -181,7 +191,8 @@ static FLT_PREOP_CALLBACK_STATUS PreSetInfo(PFLT_CALLBACK_DATA data, PCFLT_RELAT
         r->RootDirectory, r->FileName, r->FileNameLength,
         FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &dest);
     if (!NT_SUCCESS(status)) return Deny(data, NULL);
-    if (!GswAllowed(PolicyClass(GSW_KIND_FILE, &dest->Name), 1)) {
+    if (!InStore(&dest->Name) && !GswAllowed(PolicyClass(GSW_KIND_FILE, &dest->Name,
+            ProcApp(ULongToHandle(FltGetRequestorProcessId(data)))), 1)) {
         FLT_PREOP_CALLBACK_STATUS res = Deny(data, &dest->Name);
         FltReleaseFileNameInformation(dest);
         return res;

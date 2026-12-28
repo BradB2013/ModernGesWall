@@ -20,22 +20,56 @@ static int PrefixMatch(const GSW_RULE *r, const GSW_WCHAR *path, unsigned int le
            path[r->Length] == L'\\' || path[r->Length] == L':';
 }
 
-GSW_CLASS GswClassify(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
-                      const GSW_WCHAR *path, unsigned int length)
+/* which of two equally long rules is stricter */
+static int Rank(unsigned int cls)
 {
-    unsigned int i, best = 0;
-    GSW_CLASS cls = GSW_CLASS_DEFAULT;
+    switch (cls) {
+    case GSW_CLASS_SECRET: return 4;
+    case GSW_CLASS_READONLY: return 3;
+    case GSW_CLASS_REDIRECT: return 2;
+    case GSW_CLASS_WRITABLE: return 1;
+    default: return 0;
+    }
+}
+
+static const GSW_RULE *Best(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
+                            const GSW_WCHAR *path, unsigned int length, unsigned int app)
+{
+    const GSW_RULE *best = 0;
+    unsigned int i;
     for (i = 0; i < count; i++) {
         const GSW_RULE *r = &rules[i];
-        if (r->Kind != (unsigned int)kind || !PrefixMatch(r, path, length))
+        if (r->Kind != (unsigned int)kind || r->App != app || !PrefixMatch(r, path, length))
             continue;
-        /* longer wins; on a tie the stricter (higher) class wins */
-        if (r->Length > best || (r->Length == best && r->Class > (unsigned int)cls)) {
-            best = r->Length;
-            cls = (GSW_CLASS)r->Class;
-        }
+        if (!best || r->Length > best->Length ||
+            (r->Length == best->Length && Rank(r->Class) > Rank(best->Class)))
+            best = r;
     }
-    return cls;
+    return best;
+}
+
+GSW_CLASS GswClassify(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
+                      const GSW_WCHAR *path, unsigned int length, unsigned int app)
+{
+    const GSW_RULE *r = app ? Best(rules, count, kind, path, length, app) : 0;
+    if (!r)
+        r = Best(rules, count, kind, path, length, 0);
+    return r ? (GSW_CLASS)r->Class : GSW_CLASS_DEFAULT;
+}
+
+const GSW_RULE *GswFindProgram(const GSW_RULE *rules, unsigned int count,
+                               const GSW_WCHAR *path, unsigned int length)
+{
+    const GSW_RULE *found = 0;
+    unsigned int i;
+    for (i = 0; i < count; i++) {
+        const GSW_RULE *r = &rules[i];
+        if (r->Kind != GSW_KIND_PROGRAM || r->Length != length || !PrefixMatch(r, path, length))
+            continue;
+        if (!found || r->App)
+            found = r;
+    }
+    return found;
 }
 
 int GswHasRuleBeneath(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,

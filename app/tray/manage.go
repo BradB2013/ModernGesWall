@@ -12,13 +12,15 @@ import (
 	"syscall"
 	"unsafe"
 
+	"gsw/internal/policy"
 	"gsw/internal/win"
 )
 
 var (
-	shellBrowse = shell32.NewProc("SHBrowseForFolderW")
-	shellPath   = shell32.NewProc("SHGetPathFromIDListW")
-	ntQueryEa   = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQueryEaFile")
+	shellBrowse  = shell32.NewProc("SHBrowseForFolderW")
+	shellPath    = shell32.NewProc("SHGetPathFromIDListW")
+	enableWindow = user32.NewProc("EnableWindow")
+	ntQueryEa    = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQueryEaFile")
 )
 
 type dialog struct {
@@ -32,7 +34,7 @@ func dialogProc(wnd, msg, wparam, lparam uintptr) uintptr {
 	if d := dialogs[wnd]; d != nil {
 		switch msg {
 		case 0x0111: // command
-			if wparam>>16 == 0 {
+			if wparam>>16 <= 1 { // button clicked or list selection changed
 				d.click(wparam & 0xffff)
 			}
 			return 0
@@ -97,113 +99,67 @@ func checked(box uintptr) bool {
 	return r == 1
 }
 
-// ---- settings ----
-
-var (
-	settings         *dialog
-	ruleList, netBox [3]uintptr
-	clipBox, winBox  uintptr
-	otherLines       []string // comments and rules the screen does not edit
-	rules            []string // "verb path"
-	netModes         = [3]string{"all", "internet", "none"}
-)
-
-var verbNames = map[string]string{
-	"writable": "Isolated programs may change", "readonly": "Read only", "secret": "Hidden from isolated programs",
-	"isolate": "Always run isolated", "reg-writable": "Registry: may change", "reg-secret": "Registry: hidden",
-}
+// ---- policy file ----
 
 func policyPath() string { return filepath.Join(dir, "policy.txt") }
 
-func readPolicy() []string {
-	data, err := os.ReadFile(policyPath())
-	if err != nil {
-		return nil
-	}
-	text := strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r\n", "\n")
-	return strings.Split(strings.TrimRight(text, "\n"), "\n")
+func loadPolicy() *policy.Policy {
+	data, _ := os.ReadFile(policyPath())
+	return policy.Parse(string(data))
 }
 
-func splitRule(line string) (verb, arg string) {
-	line = strings.TrimSpace(line)
-	if i := strings.IndexAny(line, " \t"); i > 0 {
-		return line[:i], strings.TrimSpace(line[i:])
-	}
-	return line, ""
-}
-
-func refreshRules() {
-	listClear(ruleList[0])
-	for _, r := range rules {
-		verb, arg := splitRule(r)
-		listAdd(ruleList[0], verbNames[verb]+":   "+arg)
-	}
-	sendMessage.Call(ruleList[0], 0x194, 1400, 0)
-}
-
-func loadSettings() {
-	rules, otherLines = nil, nil
-	net, clip, wins := "internet", true, true
-	for _, line := range readPolicy() {
-		verb, arg := splitRule(line)
-		switch {
-		case verb == "net":
-			net = arg
-		case verb == "clipboard":
-			clip = arg != "allow"
-		case verb == "windows":
-			wins = arg != "allow"
-		case verbNames[verb] != "":
-			rules = append(rules, verb+" "+arg)
-		default:
-			otherLines = append(otherLines, line)
-		}
-	}
-	for i, m := range netModes {
-		check(netBox[i], m == net)
-	}
-	check(clipBox, clip)
-	check(winBox, wins)
-	refreshRules()
-}
-
-func word(blocked bool) string {
-	if blocked {
-		return "block"
-	}
-	return "allow"
-}
-
-func saveSettings() {
-	net := "internet"
-	for i, m := range netModes {
-		if checked(netBox[i]) {
-			net = m
-		}
-	}
-	lines := append([]string{}, otherLines...)
-	lines = append(lines, "net "+net, "clipboard "+word(checked(clipBox)), "windows "+word(checked(winBox)))
-	lines = append(lines, rules...)
+// savePolicy lets the driver check the new file before it replaces the old one.
+func savePolicy(p *policy.Policy) bool {
 	temp := policyPath() + ".new"
-	if err := os.WriteFile(temp, []byte(strings.Join(lines, "\r\n")+"\r\n"), 0o644); err != nil {
+	if err := os.WriteFile(temp, []byte(p.String()), 0o644); err != nil {
 		win.Box(err.Error(), win.IconErr)
-		return
+		return false
 	}
-	// the driver checks the new file before it replaces the old one
 	if _, running := readLog(); running && !ctl("apply", temp) {
 		os.Remove(temp)
-		return
+		return false
 	}
 	if err := os.Rename(temp, policyPath()); err != nil {
 		win.Box(err.Error(), win.IconErr)
-		return
+		return false
 	}
 	if uiJob != 0 {
 		limits := uiLimits()
 		setJobInfo.Call(uiJob, 4, uintptr(unsafe.Pointer(&limits)), 4)
 	}
-	showWindow.Call(settings.wnd, 0)
+	return true
 }
+
+// radios creates one group of radio buttons with ids first, first+1, ...
+func radios(d *dialog, labels []string, widths []uintptr, x, y, first uintptr) []uintptr {
+	var out []uintptr
+	for i, label := range labels {
+		style := uintptr(9)
+		if i == 0 {
+			style |= 0x20000 // starts the group
+		}
+		out = append(out, d.add("BUTTON", label, style, x, y, widths[i], 22, first+uintptr(i)))
+		x += widths[i]
+	}
+	return out
+}
+
+func choose(buttons []uintptr, values []string, value string) {
+	for i, b := range buttons {
+		check(b, values[i] == value)
+	}
+}
+
+func chosen(buttons []uintptr, values []string, fallback string) string {
+	for i, b := range buttons {
+		if checked(b) {
+			return values[i]
+		}
+	}
+	return fallback
+}
+
+// ---- pickers ----
 
 type browseInfo struct {
 	Owner, Root uintptr
@@ -216,7 +172,7 @@ type browseInfo struct {
 
 func pickFolder(title string) string {
 	var name [260]uint16
-	info := browseInfo{Owner: settings.wnd, Name: &name[0], Title: win.U(title), Flags: 0x1 | 0x40}
+	info := browseInfo{Owner: editor.wnd, Name: &name[0], Title: win.U(title), Flags: 0x1 | 0x40}
 	id, _, _ := shellBrowse.Call(uintptr(unsafe.Pointer(&info)))
 	if id == 0 {
 		return ""
@@ -251,62 +207,325 @@ func pickFile(title, label, pattern string) string {
 	return syscall.UTF16ToString(file[:])
 }
 
-func addRule(verb, path string) {
-	if path == "" {
-		return
-	}
-	rules = append(rules, verb+" "+path)
-	refreshRules()
-}
+// ---- global settings ----
+
+var (
+	settings                     *dialog
+	levelButtons, netButtons     []uintptr
+	clipBox, winBox, redirectBox uintptr
+	levelValues                  = []string{"manual", "listed", "all"}
+	netValues                    = []string{"all", "internet", "none"}
+)
 
 func settingsClick(id uintptr) {
 	switch id {
 	case 1:
-		addRule("writable", pickFolder("Folder that isolated programs may change"))
-	case 2:
-		addRule("secret", pickFolder("Folder to hide from isolated programs"))
-	case 3:
-		addRule("isolate", pickFile("Program that should always run isolated", "Programs (*.exe)", "*.exe"))
-	case 4:
-		if i := listSelected(ruleList[0]); i >= 0 && i < len(rules) {
-			rules = append(rules[:i], rules[i+1:]...)
-			refreshRules()
+		p := loadPolicy()
+		p.Level = chosen(levelButtons, levelValues, "all")
+		p.Net = chosen(netButtons, netValues, "internet")
+		p.Clipboard, p.Windows, p.Redirect = checked(clipBox), checked(winBox), checked(redirectBox)
+		if savePolicy(p) {
+			showWindow.Call(settings.wnd, 0)
 		}
-	case 5:
-		saveSettings()
-	case 6:
+	case 2:
 		showWindow.Call(settings.wnd, 0)
+	case 3:
+		showWindow.Call(settings.wnd, 0)
+		showEditor()
+	case 4:
+		showRedirected()
 	}
 }
 
 func showSettings() {
+	if editor != nil {
+		showWindow.Call(editor.wnd, 0)
+	}
 	if settings == nil {
-		d := newDialog("GSW Settings", 640, 420)
+		d := newDialog("GSW Settings", 500, 400)
 		d.click = settingsClick
-		ruleList[0] = d.add("LISTBOX", "", listStyle, 10, 10, 620, 220, 0)
-		d.add("BUTTON", "Add writable folder", 0, 10, 238, 150, 28, 1)
-		d.add("BUTTON", "Add hidden folder", 0, 166, 238, 150, 28, 2)
-		d.add("BUTTON", "Add isolated program", 0, 322, 238, 160, 28, 3)
-		d.add("BUTTON", "Remove", 0, 540, 238, 90, 28, 4)
-		d.add("STATIC", "Network for isolated programs:", 0, 10, 280, 300, 20, 0)
-		labels := [3]string{"Allow all", "Internet only (no local network)", "Block all"}
-		x := [3]uintptr{10, 120, 380}
-		widths := [3]uintptr{100, 250, 100}
-		for i := range netBox {
-			style := uintptr(9) // radio button
+		d.add("STATIC", "Security level", 0, 10, 10, 300, 20, 0)
+		for i, label := range []string{"Manual: isolate only what I run isolated",
+			"Listed: also isolate listed applications", "Full: also isolate untrusted programs"} {
+			style := uintptr(9)
 			if i == 0 {
-				style |= 0x20000 // starts the group
+				style |= 0x20000
 			}
-			netBox[i] = d.add("BUTTON", labels[i], style, x[i], 302, widths[i], 22, uintptr(10+i))
+			levelButtons = append(levelButtons, d.add("BUTTON", label, style, 20, uintptr(32+24*i), 460, 22, uintptr(10+i)))
 		}
-		clipBox = d.add("BUTTON", "Block the clipboard", 3|0x20000, 10, 334, 300, 22, 20)
-		winBox = d.add("BUTTON", "Block access to other programs' windows", 3, 10, 358, 340, 22, 21)
-		d.add("BUTTON", "Save and apply", 0, 400, 380, 130, 30, 5)
-		d.add("BUTTON", "Cancel", 0, 540, 380, 90, 30, 6)
+		d.add("STATIC", "Network for isolated programs", 0, 10, 114, 300, 20, 0)
+		netButtons = radios(d, []string{"Allow all", "Internet only", "Block all"}, []uintptr{110, 140, 110}, 20, 136, 20)
+		clipBox = d.add("BUTTON", "Block the clipboard", 3|0x20000, 10, 176, 460, 22, 30)
+		winBox = d.add("BUTTON", "Block access to other programs' windows", 3, 10, 202, 460, 22, 31)
+		redirectBox = d.add("BUTTON", "Redirect file changes to private copies (experimental)", 3, 10, 228, 460, 22, 32)
+		d.add("BUTTON", "Policy editor...", 0, 10, 270, 150, 30, 3)
+		d.add("BUTTON", "Redirected files...", 0, 170, 270, 160, 30, 4)
+		d.add("BUTTON", "Save and apply", 0, 260, 350, 130, 30, 1)
+		d.add("BUTTON", "Cancel", 0, 400, 350, 90, 30, 2)
 		settings = d
 	}
-	loadSettings()
+	p := loadPolicy()
+	choose(levelButtons, levelValues, p.Level)
+	choose(netButtons, netValues, p.Net)
+	check(clipBox, p.Clipboard)
+	check(winBox, p.Windows)
+	check(redirectBox, p.Redirect)
 	settings.show()
+}
+
+// ---- policy editor ----
+
+var (
+	editor                                        *dialog
+	appList, ruleList, rulePath, titleLabel       uintptr
+	modeButtons, appNet, permButtons, kindButtons []uintptr
+	draft                                         *policy.Policy
+	current                                       int // 0 = all programs, else application current-1
+	modeValues                                    = []string{"normal", "always", "never"}
+	appNetValues                                  = []string{"", "all", "internet", "none"}
+	permValues                                    = []string{"allow", "readonly", "deny", "redirect"}
+	kindValues                                    = []string{"file", "reg"}
+	verbLabel                                     = map[string]string{
+		"writable": "Allow", "readonly": "Read only", "secret": "Deny", "redirect-path": "Redirect",
+		"reg-writable": "Allow", "reg-readonly": "Read only", "reg-secret": "Deny",
+	}
+)
+
+func rulesOf() *[]policy.Rule {
+	if current == 0 || current > len(draft.Apps) {
+		return &draft.Global
+	}
+	return &draft.Apps[current-1].Rules
+}
+
+func refreshRules() {
+	listClear(ruleList)
+	for _, r := range *rulesOf() {
+		kind := "File"
+		if strings.HasPrefix(r.Verb, "reg-") {
+			kind = "Registry"
+		}
+		listAdd(ruleList, verbLabel[r.Verb]+"  |  "+kind+"  |  "+r.Path)
+	}
+	sendMessage.Call(ruleList, 0x194, 1400, 0)
+}
+
+func setText(c uintptr, s string) {
+	sendMessage.Call(c, 0x000C, 0, uintptr(unsafe.Pointer(win.U(s))))
+}
+
+// showSelection fills the right-hand side for the chosen entry.
+func showSelection() {
+	enable := uintptr(0)
+	title, mode, net := "Rules for all isolated programs", "", "-"
+	if current > 0 && current <= len(draft.Apps) {
+		a := draft.Apps[current-1]
+		enable, title, mode, net = 1, a.Path, a.Mode, a.Net
+	}
+	setText(titleLabel, title)
+	for _, b := range append(append([]uintptr{}, modeButtons...), appNet...) {
+		enableWindow.Call(b, enable)
+	}
+	choose(modeButtons, modeValues, mode)
+	choose(appNet, appNetValues, net)
+	refreshRules()
+}
+
+func refreshApps() {
+	listClear(appList)
+	listAdd(appList, "All isolated programs")
+	for _, a := range draft.Apps {
+		listAdd(appList, filepath.Base(a.Path))
+	}
+	sendMessage.Call(appList, 0x186, uintptr(current), 0)
+	showSelection()
+}
+
+func windowText(c uintptr) string {
+	var buf [1024]uint16
+	sendMessage.Call(c, 0x000D /* get text */, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+	return strings.TrimSpace(syscall.UTF16ToString(buf[:]))
+}
+
+func addRule() {
+	path := strings.Trim(windowText(rulePath), `"`)
+	perm := chosen(permButtons, permValues, "deny")
+	reg := chosen(kindButtons, kindValues, "file") == "reg"
+	if path == "" || strings.ContainsAny(path, "\r\n") {
+		win.Box("Enter a path first.", win.IconInf)
+		return
+	}
+	verb := map[string]string{"allow": "writable", "readonly": "readonly", "deny": "secret", "redirect": "redirect-path"}[perm]
+	if reg {
+		upper := strings.ToUpper(path)
+		if !strings.HasPrefix(upper, `HKLM\`) && !strings.HasPrefix(upper, `HKCU\`) {
+			win.Box(`Registry paths start with HKLM\ or HKCU\`, win.IconInf)
+			return
+		}
+		if perm == "redirect" {
+			win.Box("Registry redirection is not available yet.", win.IconInf)
+			return
+		}
+		verb = "reg-" + verb
+	} else if !strings.HasPrefix(path, "%") && (len(path) < 3 || path[1] != ':') {
+		win.Box(`File paths look like C:\folder or %USERPROFILE%\folder`, win.IconInf)
+		return
+	}
+	list := rulesOf()
+	*list = append(*list, policy.Rule{Verb: verb, Path: path})
+	setText(rulePath, "")
+	refreshRules()
+}
+
+func editorClick(id uintptr) {
+	switch {
+	case id == 1: // selection changed
+		if i := listSelected(appList); i >= 0 {
+			current = i
+			showSelection()
+		}
+	case id == 2:
+		path := pickFile("Choose an application", "Programs (*.exe)", "*.exe")
+		if path != "" {
+			current = draft.AddApp("always", path) + 1
+			refreshApps()
+		}
+	case id == 3:
+		if current > 0 && current <= len(draft.Apps) {
+			draft.Apps = append(draft.Apps[:current-1], draft.Apps[current:]...)
+			current = 0
+			refreshApps()
+		}
+	case id == 4:
+		if path := pickFolder("Folder for the rule"); path != "" {
+			setText(rulePath, path)
+		}
+	case id == 5:
+		if path := pickFile("File for the rule", "All files", "*.*"); path != "" {
+			setText(rulePath, path)
+		}
+	case id == 6:
+		addRule()
+	case id == 7:
+		list := rulesOf()
+		if i := listSelected(ruleList); i >= 0 && i < len(*list) {
+			*list = append((*list)[:i], (*list)[i+1:]...)
+			refreshRules()
+		}
+	case id == 8:
+		if savePolicy(draft) {
+			showWindow.Call(editor.wnd, 0)
+		}
+	case id == 9:
+		showWindow.Call(editor.wnd, 0)
+	case current > 0 && current <= len(draft.Apps) && id >= 30 && id < 40:
+		a := &draft.Apps[current-1]
+		a.Mode = chosen(modeButtons, modeValues, a.Mode)
+		a.Net = chosen(appNet, appNetValues, a.Net)
+	}
+}
+
+func showEditor() {
+	if settings != nil {
+		showWindow.Call(settings.wnd, 0)
+	}
+	if editor == nil {
+		d := newDialog("GSW Policy editor", 780, 520)
+		d.click = editorClick
+		d.add("STATIC", "Applications", 0, 10, 10, 200, 20, 0)
+		appList = d.add("LISTBOX", "", listStyle|0x1 /* notify */, 10, 32, 240, 400, 1)
+		d.add("BUTTON", "Add application", 0, 10, 440, 140, 28, 2)
+		d.add("BUTTON", "Remove", 0, 156, 440, 94, 28, 3)
+		titleLabel = d.add("STATIC", "", 0x4000 /* end ellipsis */, 262, 10, 508, 20, 0)
+		d.add("STATIC", "Start:", 0, 262, 40, 60, 20, 0)
+		modeButtons = radios(d, []string{"Normal", "Always isolated", "Never isolate"}, []uintptr{90, 140, 130}, 326, 38, 30)
+		d.add("STATIC", "Network:", 0, 262, 68, 60, 20, 0)
+		appNet = radios(d, []string{"Default", "All", "Internet only", "None"}, []uintptr{90, 60, 130, 70}, 326, 66, 33)
+		ruleList = d.add("LISTBOX", "", listStyle, 262, 100, 508, 220, 0)
+		d.add("STATIC", "New rule", 0x20000, 262, 330, 200, 20, 0)
+		permButtons = radios(d, []string{"Allow", "Read only", "Deny", "Redirect"}, []uintptr{80, 110, 70, 100}, 262, 352, 40)
+		kindButtons = radios(d, []string{"File or folder", "Registry key"}, []uintptr{130, 130}, 262, 378, 44)
+		rulePath = d.add("EDIT", "", 0x00800000|0x80 /* border, scroll */ |0x20000, 262, 408, 508, 26, 0)
+		d.add("BUTTON", "Folder...", 0, 262, 442, 90, 28, 4)
+		d.add("BUTTON", "File...", 0, 358, 442, 80, 28, 5)
+		d.add("BUTTON", "Add rule", 0, 560, 442, 100, 28, 6)
+		d.add("BUTTON", "Remove rule", 0, 666, 442, 104, 28, 7)
+		d.add("BUTTON", "Save and apply", 0, 540, 482, 130, 30, 8)
+		d.add("BUTTON", "Cancel", 0, 680, 482, 90, 30, 9)
+		choose(permButtons, permValues, "deny")
+		choose(kindButtons, kindValues, "file")
+		editor = d
+	}
+	draft, current = loadPolicy(), 0
+	refreshApps()
+	editor.show()
+}
+
+// ---- redirected files ----
+
+var (
+	redirected     *dialog
+	redirectedList uintptr
+	copies         []string
+)
+
+func storePath() string { return filepath.Join(os.Getenv("LOCALAPPDATA"), "GswRedirect") }
+
+func scanRedirected() {
+	copies = nil
+	listClear(redirectedList)
+	root := storePath()
+	filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+		if err == nil && e.Type().IsRegular() && len(copies) < 5000 {
+			copies = append(copies, p)
+			listAdd(redirectedList, clean(strings.TrimPrefix(p, root)))
+		}
+		return nil // links are never followed
+	})
+	sendMessage.Call(redirectedList, 0x194, 1800, 0)
+}
+
+func redirectedClick(id uintptr) {
+	switch id {
+	case 1:
+		i := listSelected(redirectedList)
+		if i < 0 || i >= len(copies) {
+			win.Box("Select a file first.", win.IconInf)
+			return
+		}
+		path := copies[i]
+		if win.Box("Delete this private copy?\n\n"+clean(path), win.YesNo|win.IconWrn|win.DefNo) == win.IDYes {
+			if err := os.Remove(path); err != nil {
+				win.Box(err.Error(), win.IconErr)
+			}
+			scanRedirected()
+		}
+	case 2:
+		if win.Box("Delete ALL private copies? Changes made by isolated programs will be lost.",
+			win.YesNo|win.IconWrn|win.DefNo) == win.IDYes {
+			for _, path := range append([]string{}, copies...) {
+				os.Remove(path)
+			}
+			scanRedirected()
+		}
+	case 3:
+		scanRedirected()
+	}
+}
+
+func showRedirected() {
+	if redirected == nil {
+		d := newDialog("GSW Redirected files", 720, 360)
+		d.click = redirectedClick
+		d.add("STATIC", "Private copies kept in "+storePath(), 0x4000, 10, 10, 700, 20, 0)
+		redirectedList = d.add("LISTBOX", "", listStyle, 10, 34, 700, 276, 0)
+		d.add("BUTTON", "Delete selected", 0, 10, 320, 140, 30, 1)
+		d.add("BUTTON", "Delete all", 0, 156, 320, 110, 30, 2)
+		d.add("BUTTON", "Refresh", 0, 620, 320, 90, 30, 3)
+		redirected = d
+	}
+	redirected.show()
+	scanRedirected()
 }
 
 // ---- untrusted files ----
@@ -370,17 +589,21 @@ var (
 
 // writableFolders are the places isolated programs can create files.
 func writableFolders() []string {
-	var out []string
-	for _, line := range readPolicy() {
-		verb, arg := splitRule(line)
-		if verb != "writable" {
+	p := loadPolicy()
+	rules := append([]policy.Rule{}, p.Global...)
+	for _, a := range p.Apps {
+		rules = append(rules, a.Rules...)
+	}
+	out := []string{storePath()}
+	for _, r := range rules {
+		if r.Verb != "writable" {
 			continue
 		}
 		// expand %NAME% the way gswctl does
 		var buf [1024]uint16
-		r, _, _ := kernel32.NewProc("ExpandEnvironmentStringsW").Call(uintptr(unsafe.Pointer(win.U(arg))),
+		n, _, _ := kernel32.NewProc("ExpandEnvironmentStringsW").Call(uintptr(unsafe.Pointer(win.U(r.Path))),
 			uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		if r > 0 && int(r) <= len(buf) {
+		if n > 0 && int(n) <= len(buf) {
 			out = append(out, syscall.UTF16ToString(buf[:]))
 		}
 	}

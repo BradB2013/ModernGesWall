@@ -44,10 +44,12 @@ static void NTAPI Classify(const FWPS_INCOMING_VALUES0 *values, const FWPS_INCOM
 
     if (!(out->rights & FWPS_RIGHT_ACTION_WRITE)) return;
     out->actionType = FWP_ACTION_CONTINUE;
-    if (mode == GSW_NET_ALL || !FWPS_IS_METADATA_FIELD_PRESENT(meta, FWPS_METADATA_FIELD_PROCESS_ID))
+    if (!FWPS_IS_METADATA_FIELD_PRESENT(meta, FWPS_METADATA_FIELD_PROCESS_ID))
         return;
     pid = (HANDLE)(ULONG_PTR)meta->processId;
     if (!ProcIsIsolated(pid)) return;
+    if (ProcNet(pid)) mode = (LONG)ProcNet(pid) - 1; /* application's own setting */
+    if (mode == GSW_NET_ALL) return;
 
     if (mode == GSW_NET_NONE)
         block = TRUE;

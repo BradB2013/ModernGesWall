@@ -3,8 +3,9 @@
 
 PFLT_FILTER gFilter;
 volatile LONG gNetMode = GSW_NET_INTERNET;
+volatile LONG gLevel = GSW_LEVEL_ALL;
 
-typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; } PROC;
+typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; ULONG App; ULONG Net; } PROC;
 #define BUCKETS 256
 static LIST_ENTRY gProcs[BUCKETS];
 static KSPIN_LOCK gProcLock;
@@ -12,6 +13,9 @@ static KSPIN_LOCK gProcLock;
 static EX_PUSH_LOCK gPolicyLock;
 static GSW_RULE *gRules;
 static unsigned int gRuleCount;
+static BOOLEAN gRedirectAll;
+static WCHAR gRoot[GSW_MAX_PATH];
+static USHORT gRootBytes;
 
 static KSPIN_LOCK gLogLock;
 static GSW_LOG_REPLY *gLog;
@@ -78,6 +82,7 @@ NTSTATUS ProcSet(HANDLE pid, BOOLEAN isolated)
         fresh->Pid = pid;
         fresh->Isolated = isolated;
         fresh->Name[0] = 0;
+        fresh->App = fresh->Net = 0;
         InsertHeadList(&gProcs[Bucket(pid)], &fresh->Link);
         fresh = NULL;
     }
@@ -126,15 +131,73 @@ void ProcListIsolated(GSW_ISOLATED_REPLY *reply)
     KeReleaseSpinLock(&gProcLock, irql);
 }
 
-GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path)
+ULONG ProcApp(HANDLE pid)
+{
+    KIRQL irql; PROC *p; ULONG r;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    r = p ? p->App : 0;
+    KeReleaseSpinLock(&gProcLock, irql);
+    return r;
+}
+
+ULONG ProcNet(HANDLE pid)
+{
+    KIRQL irql; PROC *p; ULONG r;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    r = p ? p->Net : 0;
+    KeReleaseSpinLock(&gProcLock, irql);
+    return r;
+}
+
+void ProcSetApp(HANDLE pid, ULONG app, ULONG net)
+{
+    KIRQL irql; PROC *p;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    if (p) { p->App = app; p->Net = net; }
+    KeReleaseSpinLock(&gProcLock, irql);
+}
+
+GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path, ULONG app)
 {
     GSW_CLASS c;
     KeEnterCriticalRegion();
     ExAcquirePushLockShared(&gPolicyLock);
-    c = GswClassify(gRules, gRuleCount, kind, path->Buffer, path->Length / sizeof(WCHAR));
+    c = GswClassify(gRules, gRuleCount, kind, path->Buffer, path->Length / sizeof(WCHAR), app);
     ExReleasePushLockShared(&gPolicyLock);
     KeLeaveCriticalRegion();
     return c;
+}
+
+void PolicyProgram(PCUNICODE_STRING image, ULONG *cls, ULONG *app, ULONG *net)
+{
+    const GSW_RULE *r;
+    *cls = *app = *net = 0;
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&gPolicyLock);
+    r = GswFindProgram(gRules, gRuleCount, image->Buffer, image->Length / sizeof(WCHAR));
+    if (r) { *cls = r->Class; *app = r->App; *net = r->Net; }
+    ExReleasePushLockShared(&gPolicyLock);
+    KeLeaveCriticalRegion();
+}
+
+BOOLEAN PolicyRedirectAll(void) { return gRedirectAll; }
+
+BOOLEAN PolicyRedirectRoot(PUNICODE_STRING out)
+{
+    BOOLEAN ok = FALSE;
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&gPolicyLock);
+    if (gRootBytes && gRootBytes <= out->MaximumLength) {
+        RtlCopyMemory(out->Buffer, gRoot, gRootBytes);
+        out->Length = gRootBytes;
+        ok = TRUE;
+    }
+    ExReleasePushLockShared(&gPolicyLock);
+    KeLeaveCriticalRegion();
+    return ok;
 }
 
 BOOLEAN PolicyHasRuleBeneath(GSW_KIND kind, PCUNICODE_STRING path)
@@ -177,7 +240,8 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     unsigned int count, i;
     if (size < (ULONG)FIELD_OFFSET(GSW_POLICY_MSG, Rules)) return STATUS_INVALID_PARAMETER;
     count = msg->Count;
-    if (count > GSW_MAX_RULES || msg->NetMode > GSW_NET_NONE ||
+    if (count > GSW_MAX_RULES || msg->NetMode > GSW_NET_NONE || msg->Level > GSW_LEVEL_ALL ||
+        msg->RootLength >= GSW_MAX_PATH ||
         size < FIELD_OFFSET(GSW_POLICY_MSG, Rules) + count * sizeof(GSW_RULE))
         return STATUS_INVALID_PARAMETER;
     if (count) {
@@ -186,7 +250,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
         if (!rules) return STATUS_INSUFFICIENT_RESOURCES;
         RtlCopyMemory(rules, msg->Rules, count * sizeof(GSW_RULE));
         for (i = 0; i < count; i++)
-            if (rules[i].Length > GSW_MAX_PATH) {
+            if (rules[i].Length > GSW_MAX_PATH || rules[i].App > GSW_MAX_APPS || rules[i].Net > GSW_NET_NONE + 1) {
                 ExFreePoolWithTag(rules, GSW_TAG);
                 return STATUS_INVALID_PARAMETER;
             }
@@ -196,9 +260,13 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     old = gRules;
     gRules = rules;
     gRuleCount = count;
+    gRedirectAll = msg->Redirect != 0;
+    gRootBytes = (USHORT)(msg->RootLength * sizeof(WCHAR));
+    RtlCopyMemory(gRoot, msg->Root, gRootBytes);
     ExReleasePushLockExclusive(&gPolicyLock);
     KeLeaveCriticalRegion();
     InterlockedExchange(&gNetMode, (LONG)msg->NetMode);
+    InterlockedExchange(&gLevel, (LONG)msg->Level);
     if (old) ExFreePoolWithTag(old, GSW_TAG);
     return STATUS_SUCCESS;
 }

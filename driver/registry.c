@@ -9,7 +9,7 @@ static BOOLEAN gRegistered;
 
 static NTSTATUS Decide(PCUNICODE_STRING name, BOOLEAN write)
 {
-    if (GswAllowed(PolicyClass(GSW_KIND_REG, name), write)) return STATUS_SUCCESS;
+    if (GswAllowed(PolicyClass(GSW_KIND_REG, name, ProcApp(PsGetCurrentProcessId())), write)) return STATUS_SUCCESS;
     LogDeny(GSW_DENY_REG, PsGetCurrentProcessId(), name);
     return STATUS_ACCESS_DENIED;
 }
