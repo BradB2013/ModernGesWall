@@ -25,6 +25,7 @@ const (
 
 type logEntry struct {
 	Pid, Kind uint32
+	Image     [64]uint16
 	Path      [maxPath]uint16
 }
 
@@ -105,7 +106,7 @@ const (
 	nifMessage, nifIcon       = 1, 2
 	nifTip, nifInfo           = 4, 0x10
 
-	menuHistory, menuRun, menuStart, menuStop, menuExit = 1, 2, 3, 4, 5
+	menuHistory, menuRun, menuStart, menuStop, menuExit, menuList = 1, 2, 3, 4, 5, 6
 )
 
 var (
@@ -154,13 +155,9 @@ func update(op uintptr, title, text string) {
 }
 
 func describe(e *logEntry) string {
-	kinds := []string{"?", "file", "registry", "network", "process"}
-	k := e.Kind
-	if int(k) >= len(kinds) {
-		k = 0
-	}
+	a := toAlert(e)
 	// %q keeps a hostile file name from forging extra history lines
-	return fmt.Sprintf("pid %d blocked %s %q", e.Pid, kinds[k], syscall.UTF16ToString(e.Path[:]))
+	return fmt.Sprintf("%q (pid %d) %s %q %s", a.program, e.Pid, a.action, a.target, a.kind)
 }
 
 func poll() {
@@ -187,11 +184,12 @@ func poll() {
 		missed, n = n-logEntries, logEntries
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "history.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	var latest string
+	var alerts []alert
 	for i := r.Total - n; i != r.Total; i++ {
-		latest = describe(&r.Entries[i%logEntries])
+		e := &r.Entries[i%logEntries]
+		alerts = append(alerts, toAlert(e))
 		if err == nil {
-			fmt.Fprintf(f, "%s  %s\r\n", time.Now().Format("2006-01-02 15:04:05"), latest)
+			fmt.Fprintf(f, "%s  %s\r\n", time.Now().Format("2006-01-02 15:04:05"), describe(e))
 		}
 	}
 	if err == nil {
@@ -200,7 +198,7 @@ func poll() {
 		}
 		f.Close()
 	}
-	update(nimModify, fmt.Sprintf("GSW blocked %d action(s)", n+missed), latest)
+	showAlerts(alerts)
 }
 
 func start(path string, args ...string) {
@@ -234,6 +232,7 @@ func menu(wnd uintptr) {
 	add := func(id uintptr, text string) {
 		appendMenu.Call(m, 0, id, uintptr(unsafe.Pointer(win.U(text))))
 	}
+	add(menuList, "Isolated programs")
 	add(menuHistory, "Open history")
 	if protected {
 		add(menuRun, "Open isolated Command Prompt")
@@ -248,6 +247,8 @@ func menu(wnd uintptr) {
 	id, _, _ := trackMenu.Call(m, 0x100 /* return the id */, uintptr(p.X), uintptr(p.Y), 0, wnd, 0)
 	destroyMenu.Call(m)
 	switch id {
+	case menuList:
+		showList()
 	case menuHistory:
 		path := filepath.Join(dir, "history.log")
 		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND, 0o644); err == nil {
@@ -274,6 +275,7 @@ func wndProc(wnd, msg, wparam, lparam uintptr) uintptr {
 	switch {
 	case msg == wmTimer:
 		poll()
+		refreshList()
 		return 0
 	case msg == wmTray && (lparam == wmRButtonUp || lparam == wmLButtonDblClk):
 		menu(wnd)
@@ -309,6 +311,7 @@ func main() {
 	nid = notifyData{Wnd: wnd, ID: 1, CallbackMessage: wmTray, Icon: icon}
 	nid.Size = uint32(unsafe.Sizeof(nid))
 	openJob()
+	createWindows()
 	_, protected = readLog()
 	update(nimAdd, "", "")
 	setTimer.Call(wnd, 1, 1000, 0)

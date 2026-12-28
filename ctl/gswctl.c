@@ -228,7 +228,7 @@ static void Log(void)
     start = r.Total - n;
     for (i = 0; i < n; i++) {
         GSW_LOG_ENTRY *e = &r.Entries[(start + i) % GSW_LOG_ENTRIES];
-        wprintf(L"pid %u  %ls  %.*ls\n", e->Pid, kinds[e->Kind < 5 ? e->Kind : 0], GSW_MAX_PATH, e->Path);
+        wprintf(L"pid %u  %.*ls  %ls  %.*ls\n", e->Pid, GSW_MAX_IMAGE, e->Image, kinds[e->Kind < 5 ? e->Kind : 0], GSW_MAX_PATH, e->Path);
     }
     wprintf(L"%u denials since load\n", r.Total);
 }

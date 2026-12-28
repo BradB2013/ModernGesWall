@@ -97,6 +97,8 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
     /* if we cannot record an isolated process, do not let it run */
     if (!NT_SUCCESS(ProcSet(pid, isolate)) && isolate)
         info->CreationStatus = STATUS_INSUFFICIENT_RESOURCES;
+    else
+        ProcSetName(pid, info->ImageFileName);
 }
 
 static OB_PREOP_CALLBACK_STATUS PreHandle(PVOID context, POB_PRE_OPERATION_INFORMATION op)

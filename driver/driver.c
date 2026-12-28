@@ -4,7 +4,7 @@
 PFLT_FILTER gFilter;
 volatile LONG gNetMode = GSW_NET_INTERNET;
 
-typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; } PROC;
+typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; } PROC;
 #define BUCKETS 256
 static LIST_ENTRY gProcs[BUCKETS];
 static KSPIN_LOCK gProcLock;
@@ -77,12 +77,30 @@ NTSTATUS ProcSet(HANDLE pid, BOOLEAN isolated)
     } else {
         fresh->Pid = pid;
         fresh->Isolated = isolated;
+        fresh->Name[0] = 0;
         InsertHeadList(&gProcs[Bucket(pid)], &fresh->Link);
         fresh = NULL;
     }
     KeReleaseSpinLock(&gProcLock, irql);
     if (fresh) ExFreePoolWithTag(fresh, GSW_TAG);
     return STATUS_SUCCESS;
+}
+
+/* remember the file name so a denial can say which program it was, even after it exits */
+void ProcSetName(HANDLE pid, PCUNICODE_STRING image)
+{
+    KIRQL irql; PROC *p;
+    WCHAR name[GSW_MAX_IMAGE] = { 0 };
+    USHORT end, start;
+    if (!image || !image->Buffer) return;
+    end = start = image->Length / sizeof(WCHAR);
+    while (start && image->Buffer[start - 1] != L'\\') start--;
+    RtlCopyMemory(name, image->Buffer + start,
+                  min((ULONG)(end - start), GSW_MAX_IMAGE - 1) * sizeof(WCHAR));
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    if (p) RtlCopyMemory(p->Name, name, sizeof(name));
+    KeReleaseSpinLock(&gProcLock, irql);
 }
 
 void ProcRemove(HANDLE pid)
@@ -140,6 +158,13 @@ void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path)
     if (path && path->Buffer)
         RtlCopyMemory(e.Path, path->Buffer,
                       min(path->Length, (GSW_MAX_PATH - 1) * sizeof(WCHAR)));
+    {
+        PROC *p;
+        KeAcquireSpinLock(&gProcLock, &irql);
+        p = Find(pid);
+        if (p) RtlCopyMemory(e.Image, p->Name, sizeof(e.Image));
+        KeReleaseSpinLock(&gProcLock, irql);
+    }
     KeAcquireSpinLock(&gLogLock, &irql);
     gLog->Entries[gLog->Total % GSW_LOG_ENTRIES] = e;
     gLog->Total++;
