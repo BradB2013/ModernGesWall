@@ -43,7 +43,7 @@ static BOOLEAN ShadowPath(PCUNICODE_STRING name, UNICODE_STRING *out, USHORT *fi
     rest.Buffer = name->Buffer + users / sizeof(WCHAR);
     rest.Length = rest.MaximumLength = name->Length - users;
     if (!StartsWith(&rest, L"S-1-5-21-") && !StartsWith(&rest, L"S-1-12-1-")) return FALSE;
-    if (sid >= users / sizeof(WCHAR) + 8) {
+    if (sid >= (USHORT)(users / sizeof(WCHAR) + 8)) {
         classes.Buffer = name->Buffer + sid - 8;
         classes.Length = classes.MaximumLength = 8 * sizeof(WCHAR);
         isClasses = StartsWith(&classes, L"_Classes");
