@@ -40,7 +40,7 @@ Rules are not saved across reboots; run `apply` again after loading.
   copies and new files. Limits: renaming a new file over an original is blocked;
   isolated programs cannot create junctions or symbolic links; each application sees
   only its own copies; the store is in the profile of the user who applied the policy;
-  deleting a copy brings the original back; system drive only; 64 MB per file. new
+  deleting a copy brings the original back; system drive only; 64 MB per file. New
   folders cannot be created in redirected places.
 
 On a desktop with administrator rights (UAC off or the built-in Administrator), Run
