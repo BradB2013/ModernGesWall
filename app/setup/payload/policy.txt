@@ -8,6 +8,10 @@ level all
 redirect off
 # do not isolate downloaded programs verified as signed by Microsoft: on | off
 trust-microsoft off
+# isolate programs downloaded from the internet or run from USB or network drives: on | off
+untrusted-origins off
+# notification popups: on | off
+popups on
 net internet
 
 # clipboard and windows of normal programs: block | allow

@@ -150,6 +150,12 @@ static void Apply(const wchar_t *file)
             else if (!wcscmp(arg, L"listed")) msg->Level = GSW_LEVEL_LISTED;
             else if (!wcscmp(arg, L"all")) msg->Level = GSW_LEVEL_ALL;
             else goto bad;
+        } else if (!wcscmp(verb, L"untrusted-origins")) {
+            if (!wcscmp(arg, L"on")) msg->Origins = 1;
+            else if (!wcscmp(arg, L"off")) msg->Origins = 0;
+            else goto bad;
+        } else if (!wcscmp(verb, L"popups")) {
+            if (wcscmp(arg, L"on") && wcscmp(arg, L"off")) goto bad; /* used by the tray only */
         } else if (!wcscmp(verb, L"trust-microsoft")) {
             if (!wcscmp(arg, L"on")) msg->TrustMicrosoft = 1;
             else if (!wcscmp(arg, L"off")) msg->TrustMicrosoft = 0;

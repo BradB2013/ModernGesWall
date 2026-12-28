@@ -15,6 +15,7 @@ type Policy struct {
 	Level, Net                   string
 	Clipboard, Windows, Redirect bool // Clipboard and Windows true = blocked
 	TrustMicrosoft               bool
+	Origins, Quiet               bool // untrusted downloads and USB; no popups
 	Global                       []Rule
 	Apps                         []App
 	Comments                     []string
@@ -89,6 +90,10 @@ func Parse(text string) *Policy {
 			p.Clipboard = arg != "allow"
 		case verb == "windows":
 			p.Windows = arg != "allow"
+		case verb == "untrusted-origins":
+			p.Origins = arg == "on"
+		case verb == "popups":
+			p.Quiet = arg == "off"
 		case verb == "trust-microsoft":
 			p.TrustMicrosoft = arg == "on"
 		case verb == "redirect":
@@ -122,7 +127,8 @@ func (p *Policy) String() string {
 	lines = append(lines, "level "+p.Level, "net "+p.Net,
 		"clipboard "+word(p.Clipboard, "block", "allow"), "windows "+word(p.Windows, "block", "allow"),
 		"redirect "+word(p.Redirect, "on", "off"),
-		"trust-microsoft "+word(p.TrustMicrosoft, "on", "off"))
+		"trust-microsoft "+word(p.TrustMicrosoft, "on", "off"),
+		"untrusted-origins "+word(p.Origins, "on", "off"), "popups "+word(p.Quiet, "off", "on"))
 	for _, r := range p.Global {
 		lines = append(lines, r.Verb+" "+r.Path)
 	}

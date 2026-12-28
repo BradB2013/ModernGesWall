@@ -5,6 +5,7 @@ PFLT_FILTER gFilter;
 volatile LONG gNetMode = GSW_NET_INTERNET;
 volatile LONG gLevel = GSW_LEVEL_ALL;
 volatile LONG gTrustMicrosoft = 0;
+volatile LONG gOrigins = 0;
 
 typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; ULONG App; ULONG Net; BOOLEAN Spawned; BOOLEAN Guarded; } PROC;
 #define BUCKETS 256
@@ -338,6 +339,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     InterlockedExchange(&gNetMode, (LONG)msg->NetMode);
     InterlockedExchange(&gLevel, (LONG)msg->Level);
     InterlockedExchange(&gTrustMicrosoft, msg->TrustMicrosoft != 0);
+    InterlockedExchange(&gOrigins, msg->Origins != 0);
     ProcRefreshNet(ids, nets, apps);
     if (old) ExFreePoolWithTag(old, GSW_TAG);
     return STATUS_SUCCESS;

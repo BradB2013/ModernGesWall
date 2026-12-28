@@ -19,7 +19,8 @@ func watchDownloads() {
 	seen := map[string]time.Time{} // files already checked, by modification time
 	for {
 		time.Sleep(2 * time.Second)
-		if !loadPolicy().TrustMicrosoft {
+		p := loadPolicy()
+		if !p.TrustMicrosoft {
 			continue
 		}
 		folders := append([]string{filepath.Join(os.Getenv("USERPROFILE"), "Downloads")}, writableFolders()...)
@@ -34,7 +35,10 @@ func watchDownloads() {
 					return nil // links are never followed
 				}
 				info, err := e.Info()
-				if err != nil || seen[path].Equal(info.ModTime()) || labelValue(path) != 1 {
+				if err != nil || seen[path].Equal(info.ModTime()) {
+					return nil
+				}
+				if v := labelValue(path); v != 1 && !(v == 0 && p.Origins && fromInternet(path)) {
 					return nil
 				}
 				c := exec.Command(filepath.Join(dir, "gswctl.exe"), "trust-microsoft", path)
@@ -51,4 +55,9 @@ func watchDownloads() {
 			})
 		}
 	}
+}
+
+func fromInternet(path string) bool {
+	data, err := os.ReadFile(path + ":Zone.Identifier")
+	return err == nil && (strings.Contains(string(data), "ZoneId=3") || strings.Contains(string(data), "ZoneId=4"))
 }

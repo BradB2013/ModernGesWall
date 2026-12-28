@@ -199,7 +199,9 @@ func poll() {
 		}
 		f.Close()
 	}
-	showAlerts(alerts)
+	if !loadPolicy().Quiet {
+		showAlerts(alerts)
+	}
 }
 
 func start(path string, args ...string) {
@@ -322,6 +324,10 @@ func main() {
 	// Explorer's right-click "Run isolated" starts us this way
 	if len(os.Args) == 3 && os.Args[1] == "/run" {
 		runTarget(os.Args[2])
+		return
+	}
+	if len(os.Args) == 3 && (os.Args[1] == "/trust" || os.Args[1] == "/untrust") {
+		markFromExplorer(os.Args[2], os.Args[1] == "/untrust")
 		return
 	}
 	_, _, err := createMutex.Call(0, 0, uintptr(unsafe.Pointer(win.U(`Local\GswTray`))))

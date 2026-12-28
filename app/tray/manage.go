@@ -208,11 +208,11 @@ func pickFile(title, label, pattern string) string {
 // ---- global settings ----
 
 var (
-	settings                            *dialog
-	levelButtons, netButtons            []uintptr
-	clipBox, winBox, redirectBox, msBox uintptr
-	levelValues                         = []string{"manual", "listed", "all"}
-	netValues                           = []string{"all", "internet", "none"}
+	settings                                                 *dialog
+	levelButtons, netButtons                                 []uintptr
+	clipBox, winBox, redirectBox, msBox, originBox, popupBox uintptr
+	levelValues                                              = []string{"manual", "listed", "all"}
+	netValues                                                = []string{"all", "internet", "none"}
 )
 
 func settingsClick(id uintptr) {
@@ -223,6 +223,7 @@ func settingsClick(id uintptr) {
 		p.Net = chosen(netButtons, netValues, "internet")
 		p.Clipboard, p.Windows, p.Redirect = checked(clipBox), checked(winBox), checked(redirectBox)
 		p.TrustMicrosoft = checked(msBox)
+		p.Origins, p.Quiet = checked(originBox), !checked(popupBox)
 		if savePolicy(p) {
 			win.Box("Settings saved.", win.IconInf)
 		}
@@ -232,6 +233,10 @@ func settingsClick(id uintptr) {
 		showEditor()
 	case 4:
 		showRedirected()
+	case 5:
+		exportPolicy()
+	case 6:
+		importPolicy()
 	}
 }
 
@@ -254,10 +259,14 @@ func showSettings() {
 		winBox = d.add("BUTTON", "Block access to other programs' windows", 3, 10, 202, 460, 22, 31)
 		redirectBox = d.add("BUTTON", "Redirect file changes to private copies (experimental)", 3, 10, 228, 460, 22, 32)
 		msBox = d.add("BUTTON", "Trust Microsoft-signed downloads (script tools and browsers stay isolated)", 3, 10, 254, 600, 22, 33)
-		d.add("BUTTON", "Policy editor...", 0, 10, 290, 150, 30, 3)
-		d.add("BUTTON", "Redirected files...", 0, 170, 290, 160, 30, 4)
-		d.add("BUTTON", "Save and apply", 0, 260, 350, 130, 30, 1)
-		d.add("BUTTON", "Undo changes", 0, 400, 350, 90, 30, 2)
+		originBox = d.add("BUTTON", "Treat internet downloads and USB or network programs as untrusted", 3, 10, 280, 600, 22, 34)
+		popupBox = d.add("BUTTON", "Show popup notifications (history is always kept)", 3, 10, 306, 600, 22, 35)
+		d.add("BUTTON", "Export policy...", 0, 10, 390, 150, 30, 5)
+		d.add("BUTTON", "Import policy...", 0, 170, 390, 160, 30, 6)
+		d.add("BUTTON", "Policy editor...", 0, 10, 344, 150, 30, 3)
+		d.add("BUTTON", "Redirected files...", 0, 170, 344, 160, 30, 4)
+		d.add("BUTTON", "Save and apply", 0, 260, 460, 130, 30, 1)
+		d.add("BUTTON", "Undo changes", 0, 400, 460, 90, 30, 2)
 		settings = d
 	}
 	p := loadPolicy()
@@ -267,6 +276,8 @@ func showSettings() {
 	check(winBox, p.Windows)
 	check(redirectBox, p.Redirect)
 	check(msBox, p.TrustMicrosoft)
+	check(originBox, p.Origins)
+	check(popupBox, !p.Quiet)
 	settings.show()
 }
 
@@ -706,7 +717,7 @@ func scan() {
 			}
 			if e.Type().IsRegular() {
 				seen++
-				if hasLabel(p) {
+				if hasLabel(p) && !isCleared(p) {
 					found = append(found, p)
 				}
 			}
@@ -764,6 +775,10 @@ func filesClick(id uintptr) {
 		showFound()
 	case 3:
 		scan()
+	case 4:
+		clearFiles()
+	case 5:
+		showCleared()
 	}
 }
 
@@ -776,6 +791,8 @@ func showFiles() {
 		d.add("BUTTON", "Mark trusted", 0, 10, 322, 130, 30, 1)
 		d.add("BUTTON", "Mark a file untrusted...", 0, 146, 322, 190, 30, 2)
 		d.add("BUTTON", "Rescan", 0, 620, 322, 90, 30, 3)
+		d.add("BUTTON", "Clear all", 0, 346, 322, 110, 30, 4)
+		d.add("BUTTON", "Show cleared", 0, 462, 322, 130, 30, 5)
 		files = d
 	}
 	files.show()

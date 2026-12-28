@@ -117,6 +117,9 @@ func toAlert(e *logEntry) alert {
 		a.action, a.target, a.kind = "BLOCKED connection", "Network access", "(Network)"
 	default:
 		a.kind = "(Process)"
+		if e.Image[0] == 0 { // stopped before it started
+			a.program = a.target[strings.LastIndex(a.target, `\`)+1:]
+		}
 	}
 	return a
 }
@@ -198,6 +201,14 @@ func popupProc(wnd, msg, wparam, lparam uintptr) uintptr {
 	case 0x0202: // left click: the X closes, anywhere else opens the history
 		x, y := int32(int16(lparam)), int32(int16(lparam>>16))
 		if !(y < headerHeight && x > popupWidth-40) {
+			// a click on a stopped program offers to start it isolated
+			if row := int(y-headerHeight-3) / rowHeight; y >= headerHeight && row < len(alerts) &&
+				alerts[row].kind == "(Process)" {
+				target := alerts[row].target
+				hidePopup()
+				offerRun(target)
+				return 0
+			}
 			if mainWnd != 0 {
 				showHistory()
 			} else {

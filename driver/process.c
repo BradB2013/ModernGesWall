@@ -133,7 +133,9 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
         if ((who & GSW_SPAWNED) && net && (LONG)net - 1 < gNetMode) net = 0;
     } else if (level != GSW_LEVEL_MANUAL && cls != GSW_CLASS_NEVER) {
         isolate = cls == GSW_CLASS_ISOLATE ||
-                  (level == GSW_LEVEL_ALL && info->FileObject && FileIsLabeled(info->FileObject));
+                  (level == GSW_LEVEL_ALL && info->FileObject &&
+                   (FileIsLabeled(info->FileObject) ||
+                    FileIsForeign(info->FileObject, image ? &image->Name : NULL)));
         /* downloaded but signed by Microsoft: allowed, unless it is a tool that runs other content */
         if (!isolate && level == GSW_LEVEL_ALL && gTrustMicrosoft && info->FileObject &&
             FileLabel(info->FileObject) == GSW_LABEL_MICROSOFT) {
@@ -142,12 +144,16 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
         }
     }
 
-    if (image) FltReleaseFileNameInformation(image);
-
     if (isolate && ProcessIsElevated(process)) {
+        /* say so: the tray offers to start it isolated, without administrator rights */
+        if (image) {
+            LogDeny(GSW_DENY_PROC, pid, &image->Name);
+            FltReleaseFileNameInformation(image);
+        }
         info->CreationStatus = STATUS_ACCESS_DENIED;
         return;
     }
+    if (image) FltReleaseFileNameInformation(image);
 
     /* if we cannot record an isolated process, do not let it run */
     if (!NT_SUCCESS(ProcSet(pid, isolate)) && isolate)

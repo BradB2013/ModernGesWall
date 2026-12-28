@@ -5,10 +5,8 @@ package main
 
 import (
 	"fmt"
-	"gsw/internal/policy"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -137,28 +135,4 @@ func edgePath() string {
 	return ""
 }
 
-// isolatedEdge starts Edge isolated with its own profile, so it runs beside the normal
-// one and cannot touch its settings.
-func isolatedEdge() {
-	const folder = `%LOCALAPPDATA%\GswEdge`
-	path, profile := edgePath(), filepath.Join(os.Getenv("LOCALAPPDATA"), "GswEdge")
-	if err := os.MkdirAll(profile, 0o700); err != nil {
-		win.Box(err.Error(), win.IconErr)
-		return
-	}
-	p := loadPolicy()
-	before := p.String()
-	app := &p.Apps[p.AddApp("normal", path)]
-	app.UI = true // the locks stop Edge's own sandbox from working
-	found := false
-	for _, r := range app.Rules {
-		found = found || r.Verb == "writable" && strings.EqualFold(r.Path, folder)
-	}
-	if !found {
-		app.Rules = append(app.Rules, policy.Rule{Verb: "writable", Path: folder})
-	}
-	if p.String() != before && !savePolicy(p) {
-		return
-	}
-	ctl("run", path, "--user-data-dir="+profile, "--no-first-run")
-}
+func isolatedEdge() { isolatedBrowser("edge", edgePath()) }

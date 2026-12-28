@@ -42,6 +42,7 @@ var navItems = []struct {
 	open  func()
 }{
 	{"Home", func() *dialog { return home }, showHome},
+	{"Applications", func() *dialog { return apps }, showApps},
 	{"Running programs", func() *dialog { return running }, showList},
 	{"Policy", func() *dialog { return editor }, showEditor},
 	{"Settings", func() *dialog { return settings }, showSettings},
@@ -257,11 +258,26 @@ func showHistory() {
 				refreshHistory()
 			case 2:
 				start(win.System32("notepad.exe"), historyPath())
+			case 3:
+				var buf [2048]uint16
+				if i := listSelected(historyBox); i >= 0 {
+					if n, _, _ := sendMessage.Call(historyBox, 0x18A /* length */, uintptr(i), 0); int(n) < len(buf) {
+						sendMessage.Call(historyBox, 0x189 /* text */, uintptr(i), uintptr(unsafe.Pointer(&buf[0])))
+					}
+				}
+				allowFromHistory(syscall.UTF16ToString(buf[:]))
+			case 4:
+				if win.Box("Clear the history?", win.YesNo|win.IconWrn|win.DefNo) == win.IDYes {
+					os.Remove(historyPath())
+					refreshHistory()
+				}
 			}
 		}
 		historyBox = d.add("LISTBOX", "", listStyle, 16, 8, 768, 480, 0)
 		d.add("BUTTON", "Refresh", 0, 16, 500, 110, 30, 1)
 		d.add("BUTTON", "Open in Notepad", 0, 136, 500, 150, 30, 2)
+		d.add("BUTTON", "Allow this...", 0, 296, 500, 130, 30, 3)
+		d.add("BUTTON", "Clear history", 0, 654, 500, 130, 30, 4)
 		history = d
 	}
 	refreshHistory()

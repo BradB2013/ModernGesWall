@@ -44,7 +44,9 @@ NTSTATUS FilesRegister(PDRIVER_OBJECT driver);
 #define GSW_LABEL_UNTRUSTED 1 /* written by an isolated program */
 #define GSW_LABEL_MICROSOFT 2 /* since verified as signed by Microsoft */
 #define GSW_LABEL_BY_USER   3 /* marked untrusted by hand */
-extern volatile LONG gTrustMicrosoft;
+extern volatile LONG gTrustMicrosoft, gOrigins;
+/* TRUE if the file came from the internet, removable media or the network */
+BOOLEAN FileIsForeign(PFILE_OBJECT file, PCUNICODE_STRING name);
 UCHAR FileLabel(PFILE_OBJECT file);
 BOOLEAN FileIsLabeled(PFILE_OBJECT file); /* TRUE if it counts as untrusted */
 NTSTATUS FileSetLabel(PUNICODE_STRING path, UCHAR value);

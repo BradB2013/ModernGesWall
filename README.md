@@ -52,6 +52,15 @@ msiexec, rundll32, Python, Java, Node and similar) that opens an untrusted scrip
 isolated, or refused the file if it has administrator rights. Not covered: files that lost the
 label (for example unpacked from a zip by Explorer), documents with macros, other interpreters.
 
+Also: an Applications page (browsers, mail, office, readers and more) with isolated profiles for
+Edge, Chrome and Firefox; "Allow this..." on a History line; policy import and export; Explorer
+commands to mark files trusted or untrusted; an option to treat internet downloads and USB or
+network programs as untrusted; popups on or off.
+
+Not yet matching classic GeSWall: registry redirection, merged folder listings, rules for devices
+and system objects, identifying applications by hash or certificate, ask-before-launch prompts for
+non-administrator starts, Group Policy, icon overlays, keylogger protection.
+
 **Trust Microsoft-signed downloads** (off by default): the tray verifies downloaded .exe files and
 lets Microsoft-signed ones run unisolated. Script tools, browsers, and anything started isolated
 stay isolated, and a trusted program that loads an untrusted library is isolated.

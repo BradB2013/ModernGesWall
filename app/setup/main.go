@@ -117,6 +117,15 @@ func install() error {
 			return err
 		}
 	}
+	for verb, label := range map[string]string{"untrust": "Mark as untrusted (GSW)", "trust": "Mark as trusted (GSW)"} {
+		key := `HKLM\SOFTWARE\Classes\*\shell\Gsw` + verb
+		if err := run("reg.exe", "add", key, "/ve", "/d", label, "/f"); err != nil {
+			return err
+		}
+		if err := run("reg.exe", "add", key+`\command`, "/ve", "/d", `"`+tray+`" /`+verb+` "%1"`, "/f"); err != nil {
+			return err
+		}
+	}
 	if err := exec.Command(tray).Start(); err != nil {
 		return err
 	}
@@ -128,6 +137,9 @@ func install() error {
 func uninstall() {
 	for _, class := range []string{"exefile", "lnkfile"} {
 		_ = run("reg.exe", "delete", `HKLM\SOFTWARE\Classes\`+class+`\shell\GswRun`, "/f")
+	}
+	for _, verb := range []string{"untrust", "trust"} {
+		_ = run("reg.exe", "delete", `HKLM\SOFTWARE\Classes\*\shell\Gsw`+verb, "/f")
 	}
 	_ = run("fltmc.exe", "unload", "gsw")
 	_ = run("sc.exe", "delete", "gsw")

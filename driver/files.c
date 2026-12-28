@@ -125,12 +125,68 @@ static BOOLEAN IsScriptHost(void)
     return host;
 }
 
+/* The mark browsers put on downloads; Explorer carries it over when unpacking a zip. */
+static BOOLEAN HasInternetMark(PCUNICODE_STRING name)
+{
+    static const WCHAR suffix[] = L":Zone.Identifier";
+    UNICODE_STRING stream;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE handle;
+    PFILE_OBJECT file;
+    LARGE_INTEGER offset = { 0 };
+    CHAR text[256] = { 0 };
+    BOOLEAN marked = FALSE;
+    ULONG bytes = (ULONG)name->Length + sizeof(suffix), i;
+
+    if (bytes > 0xFFFE) return FALSE;
+    stream.Buffer = ExAllocatePool2(POOL_FLAG_PAGED, bytes, GSW_TAG);
+    if (!stream.Buffer) return FALSE;
+    stream.Length = 0;
+    stream.MaximumLength = (USHORT)bytes;
+    RtlCopyUnicodeString(&stream, name);
+    RtlAppendUnicodeToString(&stream, suffix);
+    InitializeObjectAttributes(&oa, &stream, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(FltCreateFileEx(gFilter, NULL, &handle, &file, FILE_READ_DATA | SYNCHRONIZE, &oa, &io, NULL,
+            FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0, IO_IGNORE_SHARE_ACCESS_CHECK))) {
+        if (NT_SUCCESS(ZwReadFile(handle, NULL, NULL, NULL, &io, text, sizeof(text) - 1, &offset, NULL))) {
+            for (i = 0; i + 8 < sizeof(text); i++)
+                if (RtlEqualMemory(text + i, "ZoneId=", 7) && (text[i + 7] == '3' || text[i + 7] == '4'))
+                    marked = TRUE;
+        }
+        ObDereferenceObject(file);
+        FltClose(handle);
+    }
+    ExFreePoolWithTag(stream.Buffer, GSW_TAG);
+    return marked;
+}
+
+BOOLEAN FileIsForeign(PFILE_OBJECT file, PCUNICODE_STRING name)
+{
+    UNICODE_STRING mup = RTL_CONSTANT_STRING(L"\\Device\\Mup\\");
+    if (!gOrigins || !name || KeGetCurrentIrql() != PASSIVE_LEVEL) return FALSE;
+    /* a verified Microsoft download stays trusted while that option is on */
+    if (gTrustMicrosoft && FileLabel(file) == GSW_LABEL_MICROSOFT) return FALSE;
+    if (file->DeviceObject && (file->DeviceObject->Characteristics & FILE_REMOVABLE_MEDIA)) return TRUE;
+    return RtlPrefixUnicodeString(&mup, name, TRUE) || HasInternetMark(name);
+}
+
 /* A script host opened an untrusted file: isolate it before it can read a line.
    One with administrator rights cannot be contained, so it is refused the file. */
 static void OnUntrustedContent(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs)
 {
     HANDLE pid = PsGetCurrentProcessId();
-    if (ProcIsIsolated(pid) || !FileIsLabeled(objs->FileObject)) return;
+    PFLT_FILE_NAME_INFORMATION info;
+    BOOLEAN untrusted;
+    if (ProcIsIsolated(pid)) return;
+    untrusted = FileIsLabeled(objs->FileObject);
+    if (!untrusted && NT_SUCCESS(FltGetFileNameInformation(data,
+            FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info))) {
+        untrusted = FileIsForeign(objs->FileObject, &info->Name);
+        FltReleaseFileNameInformation(info);
+    }
+    if (!untrusted) return;
     if (!ProcessIsElevated(PsGetCurrentProcess()) && NT_SUCCESS(ProcSet(pid, TRUE))) return;
     LogDeny(GSW_DENY_PROC, pid, &objs->FileObject->FileName);
     FltCancelFileOpen(objs->Instance, objs->FileObject);
