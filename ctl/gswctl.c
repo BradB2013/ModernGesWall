@@ -539,6 +539,8 @@ static void Run(int argc, wchar_t **argv, BOOL isolate)
                                    &shell, sizeof(shell), NULL, NULL))
         Die(L"preparing program start", GetLastError());
     if (!GetEnvironmentVariable(L"USERPROFILE", home, MAX_PATH)) wcscpy_s(home, MAX_PATH, L"C:\\");
+    if (!isolate)
+        wprintf(L"Way of starting: %ls\n", IsPowerful(shell) ? L"reduced rights" : L"child of the desktop");
     if (IsPowerful(shell)) {
         /* the desktop is elevated, so a child of it would be too */
         SECURITY_ATTRIBUTES sa = { 0 };
@@ -571,11 +573,12 @@ static void Run(int argc, wchar_t **argv, BOOL isolate)
 
 /* Diagnostic: open Edge, NOT isolated, with a fresh profile, its rights removed in way n
    (0 = not removed at all). 4 to 6 are way 1 plus one of the things "run" does differently:
-   4 starts it paused, 5 gives it a new console, 6 starts it in the user's folder. */
+   4 starts it paused, 5 gives it a new console, 6 starts it in the user's folder, 7 does all
+   three. */
 static void TokenTest(int n)
 {
     static wchar_t edge[MAX_PATH], profile[MAX_PATH], cmd[2048], home[MAX_PATH];
-    DWORD flags = n == 4 ? CREATE_SUSPENDED : n == 5 ? CREATE_NEW_CONSOLE : 0;
+    DWORD flags = (n == 4 || n == 7 ? CREATE_SUSPENDED : 0) | (n == 5 || n == 7 ? CREATE_NEW_CONSOLE : 0);
     const wchar_t *folder = NULL;
     STARTUPINFO si = { sizeof(si) };
     PROCESS_INFORMATION pi;
@@ -586,7 +589,7 @@ static void TokenTest(int n)
     ExpandEnvironmentStrings(L"%LOCALAPPDATA%\\GswTest", profile, MAX_PATH);
     _snwprintf_s(cmd, ARRAYSIZE(cmd), _TRUNCATE, L"\"%ls\" \"--user-data-dir=%ls%d-%lu\" --no-first-run",
                  edge, profile, n, GetTickCount());
-    if (n == 6 && GetEnvironmentVariable(L"USERPROFILE", home, MAX_PATH)) folder = home;
+    if ((n == 6 || n == 7) && GetEnvironmentVariable(L"USERPROFILE", home, MAX_PATH)) folder = home;
     gToken = n > 3 ? 1 : n;
     if (n) {
         HANDLE token = LimitedToken(&sa);
