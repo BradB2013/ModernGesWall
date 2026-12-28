@@ -1,0 +1,54 @@
+name: build
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  setup-exe:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22', cache: false }
+      - uses: microsoft/setup-msbuild@v2
+      - uses: nuget/setup-nuget@v2
+      - name: Get the Windows Driver Kit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $all = (Invoke-RestMethod https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/index.json).versions
+          $v = $all | Where-Object { $_ -match '^10\.0\.26100\.\d+$' } | Sort-Object { [version]$_ } | Select-Object -Last 1
+          nuget install Microsoft.Windows.WDK.x64 -Version $v -OutputDirectory packages
+          if ($LASTEXITCODE) { throw 'nuget failed' }
+          $props = Get-ChildItem packages\*\build\native\*.props | ForEach-Object { "  <Import Project=`"$($_.FullName)`" />" }
+          Set-Content Directory.Build.props (@('<Project>') + $props + @('</Project>'))
+      - name: Build driver
+        shell: pwsh
+        run: |
+          msbuild driver\gsw.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SignMode=Off /p:SpectreMitigation=false /p:TreatWarningAsError=false
+          if ($LASTEXITCODE) { throw 'driver build failed' }
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build tools, sign, package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force out | Out-Null
+          $pay = 'app\setup\payload'
+          cl /nologo /W3 /MT /Fo"out\\" /Fe"$pay\gswctl.exe" ctl\gswctl.c fltlib.lib advapi32.lib user32.lib
+          if ($LASTEXITCODE) { throw 'gswctl build failed' }
+          $sys = Get-ChildItem driver -Recurse -Filter gsw.sys | Select-Object -First 1
+          Copy-Item $sys.FullName "$pay\gsw.sys"
+          # throwaway test certificate: loads only with test signing on
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=GswTest' -CertStoreLocation Cert:\CurrentUser\My
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+          & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint "$pay\gsw.sys"
+          if ($LASTEXITCODE) { throw 'signing failed' }
+          Push-Location app
+          go build -ldflags '-H windowsgui' -o setup\payload\gsw-tray.exe .\tray
+          if ($LASTEXITCODE) { throw 'tray build failed' }
+          go build -ldflags '-H windowsgui' -o ..\out\gsw-setup.exe .\setup
+          if ($LASTEXITCODE) { throw 'setup build failed' }
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gsw-setup
+          path: out/gsw-setup.exe

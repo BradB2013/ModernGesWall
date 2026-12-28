@@ -1,0 +1,43 @@
+# GSW: GeSWall-style isolation for 64-bit Windows 10/11
+
+**Status: never compiled or run on Windows. Treat as a first draft of a kernel driver.
+Use only in a virtual machine with a snapshot.** A driver bug can blue-screen or stop a boot.
+
+## Get an installer without building locally
+Push this folder to your own GitHub repository (private is fine), open Actions, run "build",
+and download the `gsw-setup` artifact. Run `gsw-setup.exe` in the VM. `gsw-setup.exe /uninstall` removes it.
+
+## Build and try by hand (in the VM)
+1. Install Visual Studio 2022 (C++), the Windows SDK and the WDK.
+2. x64 developer PowerShell (not the default x86 one): `.\scripts\build.ps1`
+3. Elevated: `bcdedit /set testsigning on`, reboot. Test-sign `out\gsw.sys` (or enable test signing
+   in the driver project), then `.\scripts\install.ps1`.
+4. Turn on Driver Verifier for gsw.sys: `verifier /standard /driver gsw.sys`, reboot.
+5. `fltmc load gsw`, `.\out\gswctl.exe apply policy.sample.txt`,
+   `.\out\gswctl.exe run C:\Windows\System32\cmd.exe`
+6. In that cmd: writing to the desktop should fail, writing to Downloads should work,
+   listing Documents should fail. `gswctl log` shows denials.
+
+Rules are not saved across reboots; run `apply` again after loading.
+
+## What it enforces on isolated processes
+- Files: no writes outside `writable`; no access to `secret`; rename and hard link destinations checked.
+- Registry: same model. Processes: children inherit; no tampering with trusted processes.
+- Network: outbound blocking of private ranges, or everything.
+- Files they create or open for writing are labeled (NTFS kernel EA); running a labeled exe isolates it.
+
+## Not yet equal to GeSWall
+- Window, keyboard and clipboard isolation.
+- Brokered escapes: COM servers, services, Task Scheduler, WMI, named pipes, ALPC.
+- Scripts and documents that carry the label (only executables are isolated by it).
+- DLLs loaded from labeled files into trusted processes.
+- Write redirection (virtualized copies), inbound network rules.
+- Tray UI, prompts, policy database, management console.
+- Elevated programs cannot be isolated; they are refused.
+- Labels are usually lost when a file is copied.
+- Registry rules must use real key names (e.g. ControlSet001, not CurrentControlSet).
+- A newly started trusted process is briefly unprotected from isolated ones.
+- Processes already running when the driver loads count as trusted.
+- Programs that request MAXIMUM_ALLOWED access are treated as writing.
+
+Do not rely on this to contain real malware.

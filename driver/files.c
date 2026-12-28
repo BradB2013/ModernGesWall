@@ -1,0 +1,183 @@
+/* Minifilter: enforce file rules and label files created by isolated processes. */
+#include "gsw.h"
+
+#define EA_NAME "$Kernel.GSW.Untrusted"
+
+NTSTATUS Unload(FLT_FILTER_UNLOAD_FLAGS flags);
+
+#define WRITE_ACCESS_BITS (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | \
+    FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL | \
+    MAXIMUM_ALLOWED | ACCESS_SYSTEM_SECURITY)
+#define READ_ACCESS_BITS (FILE_READ_DATA | FILE_EXECUTE | FILE_READ_EA | GENERIC_READ | \
+    GENERIC_EXECUTE | GENERIC_ALL | MAXIMUM_ALLOWED)
+
+static FLT_PREOP_CALLBACK_STATUS Deny(PFLT_CALLBACK_DATA data, PCUNICODE_STRING name)
+{
+    LogDeny(GSW_DENY_FILE, ULongToHandle(FltGetRequestorProcessId(data)), name);
+    data->IoStatus.Status = STATUS_ACCESS_DENIED;
+    data->IoStatus.Information = 0;
+    return FLT_PREOP_COMPLETE;
+}
+
+static BOOLEAN FromIsolated(PFLT_CALLBACK_DATA data)
+{
+    return data->RequestorMode == UserMode &&
+           ProcIsIsolated(ULongToHandle(FltGetRequestorProcessId(data)));
+}
+
+/* TRUE if allowed. Fails closed when the name cannot be obtained. */
+static BOOLEAN Check(PFLT_CALLBACK_DATA data, BOOLEAN wantsWrite, BOOLEAN wantsRead)
+{
+    PFLT_FILE_NAME_INFORMATION info;
+    BOOLEAN ok;
+    GSW_CLASS cls;
+    NTSTATUS status = FltGetFileNameInformation(data,
+        FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info);
+    if (!NT_SUCCESS(status)) return FALSE; /* fail closed */
+    cls = PolicyClass(GSW_KIND_FILE, &info->Name);
+    ok = TRUE;
+    if (wantsWrite) ok = (BOOLEAN)GswAllowed(cls, 1);
+    if (ok && wantsRead) ok = (BOOLEAN)GswAllowed(cls, 0);
+    /* UNC paths (including \\localhost shares) would sidestep local rules */
+    {
+        UNICODE_STRING mup = RTL_CONSTANT_STRING(L"\\Device\\Mup");
+        if (cls != GSW_CLASS_WRITABLE && RtlPrefixUnicodeString(&mup, &info->Name, TRUE)) ok = FALSE;
+    }
+    if (!ok) LogDeny(GSW_DENY_FILE, ULongToHandle(FltGetRequestorProcessId(data)), &info->Name);
+    FltReleaseFileNameInformation(info);
+    return ok;
+}
+
+static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, PVOID *ctx)
+{
+    ACCESS_MASK access;
+    ULONG options, disposition;
+    BOOLEAN wantsWrite, wantsRead;
+    UNREFERENCED_PARAMETER(objs);
+    UNREFERENCED_PARAMETER(ctx);
+
+    if (FlagOn(data->Iopb->OperationFlags, SL_OPEN_PAGING_FILE) || !FromIsolated(data))
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+
+    access = data->Iopb->Parameters.Create.SecurityContext->DesiredAccess;
+    options = data->Iopb->Parameters.Create.Options & 0x00ffffff;
+    disposition = data->Iopb->Parameters.Create.Options >> 24;
+
+    wantsWrite = (access & WRITE_ACCESS_BITS) != 0 || disposition != FILE_OPEN ||
+                 (options & FILE_DELETE_ON_CLOSE) != 0;
+    wantsRead = (access & READ_ACCESS_BITS) != 0;
+    /* by-ID opens have no path to match; complete-if-oplocked would deadlock the labeling */
+    if ((options & FILE_OPEN_BY_FILE_ID) ||
+        (wantsWrite && (options & FILE_COMPLETE_IF_OPLOCKED)) ||
+        !Check(data, wantsWrite, wantsRead)) {
+        data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
+    return wantsWrite ? FLT_PREOP_SUCCESS_WITH_CALLBACK : FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+static void Label(PFILE_OBJECT file)
+{
+    UCHAR buf[sizeof(FILE_FULL_EA_INFORMATION) + sizeof(EA_NAME) + 1] = { 0 };
+    PFILE_FULL_EA_INFORMATION ea = (PFILE_FULL_EA_INFORMATION)buf;
+    ea->EaNameLength = sizeof(EA_NAME) - 1;
+    ea->EaValueLength = 1;
+    RtlCopyMemory(ea->EaName, EA_NAME, sizeof(EA_NAME));
+    ea->EaName[sizeof(EA_NAME)] = 1;
+    /* best effort: volumes without EA support simply stay unlabeled */
+    (void)FsRtlSetKernelEaFile(file, ea,
+        FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + sizeof(EA_NAME) + 1);
+}
+
+BOOLEAN FileIsLabeled(PFILE_OBJECT file)
+{
+    UCHAR listBuf[sizeof(FILE_GET_EA_INFORMATION) + sizeof(EA_NAME)] = { 0 };
+    UCHAR out[sizeof(FILE_FULL_EA_INFORMATION) + sizeof(EA_NAME) + 8] = { 0 };
+    PFILE_GET_EA_INFORMATION want = (PFILE_GET_EA_INFORMATION)listBuf;
+    PFILE_FULL_EA_INFORMATION got = (PFILE_FULL_EA_INFORMATION)out;
+    ULONG len = 0;
+    NTSTATUS status;
+    want->EaNameLength = sizeof(EA_NAME) - 1;
+    RtlCopyMemory(want->EaName, EA_NAME, sizeof(EA_NAME));
+    status = FsRtlQueryKernelEaFile(file, out, sizeof(out), FALSE, want,
+                                    sizeof(listBuf), NULL, TRUE, &len);
+    /* a missing EA comes back as success with an empty value */
+    return NT_SUCCESS(status) && len != 0 && got->EaValueLength != 0;
+}
+
+static FLT_POSTOP_CALLBACK_STATUS PostCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs,
+                                             PVOID ctx, FLT_POST_OPERATION_FLAGS flags)
+{
+    BOOLEAN isDir = FALSE;
+    UNREFERENCED_PARAMETER(ctx);
+    if ((flags & FLTFL_POST_OPERATION_DRAINING) || !NT_SUCCESS(data->IoStatus.Status) ||
+        data->IoStatus.Status == STATUS_REPARSE ||
+        data->IoStatus.Status == STATUS_OPLOCK_BREAK_IN_PROGRESS || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return FLT_POSTOP_FINISHED_PROCESSING;
+    if (NT_SUCCESS(FltIsDirectory(objs->FileObject, objs->Instance, &isDir)) && !isDir)
+        Label(objs->FileObject);
+    return FLT_POSTOP_FINISHED_PROCESSING;
+}
+
+/* Rename, hard link, delete, truncate, attributes. */
+static FLT_PREOP_CALLBACK_STATUS PreSetInfo(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, PVOID *ctx)
+{
+    FILE_INFORMATION_CLASS cls = data->Iopb->Parameters.SetFileInformation.FileInformationClass;
+    PFLT_FILE_NAME_INFORMATION dest;
+    PFILE_RENAME_INFORMATION r;
+    NTSTATUS status;
+    UNREFERENCED_PARAMETER(ctx);
+
+    if (!FromIsolated(data) || cls == FilePositionInformation)
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (!Check(data, TRUE, FALSE)) {
+        data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
+    if (cls == FileRenameInformation || cls == FileRenameInformationEx) {
+        PFLT_FILE_NAME_INFORMATION src;
+        BOOLEAN shields;
+        if (!NT_SUCCESS(FltGetFileNameInformation(data,
+                FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &src)))
+            return Deny(data, NULL);
+        shields = PolicyHasRuleBeneath(GSW_KIND_FILE, &src->Name);
+        FltReleaseFileNameInformation(src);
+        if (shields) return Deny(data, NULL);
+    }
+    if (cls != FileRenameInformation && cls != FileRenameInformationEx &&
+        cls != FileLinkInformation && cls != FileLinkInformationEx)
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+
+    /* FILE_LINK_INFORMATION has the same layout as FILE_RENAME_INFORMATION for these fields */
+    r = data->Iopb->Parameters.SetFileInformation.InfoBuffer;
+    status = FltGetDestinationFileNameInformation(objs->Instance, objs->FileObject,
+        r->RootDirectory, r->FileName, r->FileNameLength,
+        FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &dest);
+    if (!NT_SUCCESS(status)) return Deny(data, NULL);
+    if (!GswAllowed(PolicyClass(GSW_KIND_FILE, &dest->Name), 1)) {
+        FLT_PREOP_CALLBACK_STATUS res = Deny(data, &dest->Name);
+        FltReleaseFileNameInformation(dest);
+        return res;
+    }
+    FltReleaseFileNameInformation(dest);
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+static const FLT_OPERATION_REGISTRATION Ops[] = {
+    { IRP_MJ_CREATE, 0, PreCreate, PostCreate },
+    { IRP_MJ_SET_INFORMATION, 0, PreSetInfo, NULL },
+    { IRP_MJ_OPERATION_END }
+};
+
+static const FLT_REGISTRATION Registration = {
+    sizeof(FLT_REGISTRATION), FLT_REGISTRATION_VERSION, 0,
+    NULL, Ops, Unload,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL
+};
+
+NTSTATUS FilesRegister(PDRIVER_OBJECT driver)
+{
+    return FltRegisterFilter(driver, &Registration, &gFilter);
+}

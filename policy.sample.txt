@@ -1,0 +1,17 @@
+# Rules for ISOLATED processes. Default: read anything, write nothing.
+# Longest matching path wins.
+
+# network: all | internet (blocks private/LAN addresses) | none
+net internet
+
+writable  %USERPROFILE%\Downloads
+writable  %USERPROFILE%\AppData\Local\Temp
+writable  %USERPROFILE%\AppData\LocalLow
+
+secret    %USERPROFILE%\Documents
+secret    %USERPROFILE%\.ssh
+
+# programs that always start isolated (full path)
+# isolate  C:\Program Files\Mozilla Firefox\firefox.exe
+
+reg-writable HKCU\Software\GswSandbox

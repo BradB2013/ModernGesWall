@@ -1,0 +1,123 @@
+/* Process tracking, isolation inheritance, and protection of trusted processes. */
+#include "gsw.h"
+
+/* access an isolated process may NOT get on a trusted process or thread */
+#define PROC_DENY (PROCESS_TERMINATE | PROCESS_CREATE_THREAD | PROCESS_VM_OPERATION | PROCESS_VM_READ | \
+    PROCESS_VM_WRITE | PROCESS_DUP_HANDLE | PROCESS_CREATE_PROCESS | PROCESS_SET_QUOTA | \
+    PROCESS_SET_INFORMATION | PROCESS_SUSPEND_RESUME | WRITE_DAC | WRITE_OWNER | DELETE)
+#define THREAD_DENY (THREAD_TERMINATE | THREAD_SUSPEND_RESUME | THREAD_SET_CONTEXT | \
+    THREAD_SET_INFORMATION | THREAD_SET_THREAD_TOKEN | THREAD_IMPERSONATE | \
+    THREAD_DIRECT_IMPERSONATION | WRITE_DAC | WRITE_OWNER | DELETE)
+
+static BOOLEAN gNotify;
+static PVOID gObHandle;
+static LONGLONG gLoadTime;
+
+NTKERNELAPI LONGLONG PsGetProcessCreateTimeQuadPart(PEPROCESS Process);
+
+BOOLEAN ProcessIsElevated(PEPROCESS process)
+{
+    PACCESS_TOKEN token = PsReferencePrimaryToken(process);
+    TOKEN_ELEVATION *elevation = NULL;
+    BOOLEAN elevated = TRUE; /* fail closed */
+    if (NT_SUCCESS(SeQueryInformationToken(token, TokenElevation, (PVOID *)&elevation))) {
+        elevated = elevation->TokenIsElevated != 0;
+        ExFreePool(elevation);
+    }
+    PsDereferencePrimaryToken(token);
+    return elevated;
+}
+
+static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info)
+{
+    BOOLEAN isolate;
+    PFLT_FILE_NAME_INFORMATION image;
+
+    if (!info) { ProcRemove(pid); return; }
+
+    /* either the named parent or the real creator passes isolation on */
+    isolate = ProcIsIsolated(info->ParentProcessId) ||
+              ProcIsIsolated(info->CreatingThreadId.UniqueProcess);
+
+    /* normalized name, so short names match the rule */
+    if (!isolate && info->FileObject && NT_SUCCESS(FltGetFileNameInformationUnsafe(info->FileObject,
+            NULL, FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &image))) {
+        isolate = PolicyClass(GSW_KIND_PROGRAM, &image->Name) == GSW_CLASS_ISOLATE;
+        FltReleaseFileNameInformation(image);
+    }
+    if (!isolate && info->FileObject)
+        isolate = FileIsLabeled(info->FileObject);
+
+    if (isolate && ProcessIsElevated(process)) {
+        info->CreationStatus = STATUS_ACCESS_DENIED;
+        return;
+    }
+
+    /* if we cannot record an isolated process, do not let it run */
+    if (!NT_SUCCESS(ProcSet(pid, isolate)) && isolate)
+        info->CreationStatus = STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static OB_PREOP_CALLBACK_STATUS PreHandle(PVOID context, POB_PRE_OPERATION_INFORMATION op)
+{
+    PEPROCESS target;
+    HANDLE targetPid;
+    ACCESS_MASK deny, *access;
+    UNREFERENCED_PARAMETER(context);
+
+    if (op->KernelHandle || !ProcIsIsolated(PsGetCurrentProcessId()))
+        return OB_PREOP_SUCCESS;
+
+    if (op->ObjectType == *PsProcessType) {
+        target = (PEPROCESS)op->Object;
+        deny = PROC_DENY;
+    } else {
+        target = IoThreadToProcess((PETHREAD)op->Object);
+        deny = THREAD_DENY;
+    }
+    targetPid = PsGetProcessId(target);
+    if (ProcIsIsolated(targetPid)) return OB_PREOP_SUCCESS;
+
+    /* A child being created gets its first handle before the notify routine runs.
+       Any process born after load and not yet recorded is in that window. */
+    if (!ProcIsKnown(targetPid) && PsGetProcessCreateTimeQuadPart(target) >= gLoadTime)
+        return OB_PREOP_SUCCESS;
+
+    access = op->Operation == OB_OPERATION_HANDLE_CREATE
+        ? &op->Parameters->CreateHandleInformation.DesiredAccess
+        : &op->Parameters->DuplicateHandleInformation.DesiredAccess;
+    *access &= ~deny;
+    return OB_PREOP_SUCCESS;
+}
+
+NTSTATUS ProcessRegister(void)
+{
+    OB_OPERATION_REGISTRATION ops[2] = { 0 };
+    OB_CALLBACK_REGISTRATION reg = { 0 };
+    LARGE_INTEGER now;
+    NTSTATUS status;
+
+    KeQuerySystemTime(&now);
+    gLoadTime = now.QuadPart;
+
+    status = PsSetCreateProcessNotifyRoutineEx(OnProcess, FALSE);
+    if (!NT_SUCCESS(status)) return status;
+    gNotify = TRUE;
+
+    ops[0].ObjectType = PsProcessType;
+    ops[1].ObjectType = PsThreadType;
+    ops[0].Operations = ops[1].Operations = OB_OPERATION_HANDLE_CREATE | OB_OPERATION_HANDLE_DUPLICATE;
+    ops[0].PreOperation = ops[1].PreOperation = PreHandle;
+
+    reg.Version = OB_FLT_REGISTRATION_VERSION;
+    reg.OperationRegistrationCount = 2;
+    RtlInitUnicodeString(&reg.Altitude, L"370099.1");
+    reg.OperationRegistration = ops;
+    return ObRegisterCallbacks(&reg, &gObHandle);
+}
+
+void ProcessUnregister(void)
+{
+    if (gObHandle) { ObUnRegisterCallbacks(gObHandle); gObHandle = NULL; }
+    if (gNotify) { PsSetCreateProcessNotifyRoutineEx(OnProcess, TRUE); gNotify = FALSE; }
+}

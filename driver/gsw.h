@@ -1,0 +1,36 @@
+#pragma once
+#include <fltKernel.h>
+#include <ntstrsafe.h>
+#include "../shared/protocol.h"
+
+#define GSW_TAG 'wsGG'
+#define GSW_DENY_FILE 1
+#define GSW_DENY_REG  2
+#define GSW_DENY_NET  3
+#define GSW_DENY_PROC 4
+
+extern PFLT_FILTER gFilter;
+extern volatile LONG gNetMode;
+
+/* process table (safe up to DISPATCH_LEVEL) */
+void ProcInit(void);
+void ProcFree(void);
+BOOLEAN ProcIsIsolated(HANDLE pid);
+BOOLEAN ProcIsKnown(HANDLE pid);
+NTSTATUS ProcSet(HANDLE pid, BOOLEAN isolated);
+void ProcRemove(HANDLE pid);
+
+/* policy (IRQL <= APC_LEVEL) */
+GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path);
+BOOLEAN PolicyHasRuleBeneath(GSW_KIND kind, PCUNICODE_STRING path);
+BOOLEAN ProcessIsElevated(PEPROCESS process);
+void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path);
+
+NTSTATUS FilesRegister(PDRIVER_OBJECT driver);
+BOOLEAN FileIsLabeled(PFILE_OBJECT file);
+NTSTATUS RegistryRegister(PDRIVER_OBJECT driver);
+void RegistryUnregister(void);
+NTSTATUS ProcessRegister(void);
+void ProcessUnregister(void);
+NTSTATUS NetworkRegister(PDRIVER_OBJECT driver);
+void NetworkUnregister(void);

@@ -1,0 +1,304 @@
+/* Entry point, process table, policy store and the control port. */
+#include "gsw.h"
+
+PFLT_FILTER gFilter;
+volatile LONG gNetMode = GSW_NET_INTERNET;
+
+typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; } PROC;
+#define BUCKETS 256
+static LIST_ENTRY gProcs[BUCKETS];
+static KSPIN_LOCK gProcLock;
+
+static EX_PUSH_LOCK gPolicyLock;
+static GSW_RULE *gRules;
+static unsigned int gRuleCount;
+
+static KSPIN_LOCK gLogLock;
+static GSW_LOG_REPLY *gLog;
+
+static PFLT_PORT gServerPort;
+
+static ULONG Bucket(HANDLE pid) { return (ULONG)(((ULONG_PTR)pid >> 2) % BUCKETS); }
+
+static PROC *Find(HANDLE pid) /* lock held */
+{
+    PLIST_ENTRY head = &gProcs[Bucket(pid)], e;
+    for (e = head->Flink; e != head; e = e->Flink) {
+        PROC *p = CONTAINING_RECORD(e, PROC, Link);
+        if (p->Pid == pid) return p;
+    }
+    return NULL;
+}
+
+void ProcInit(void)
+{
+    ULONG i;
+    KeInitializeSpinLock(&gProcLock);
+    for (i = 0; i < BUCKETS; i++) InitializeListHead(&gProcs[i]);
+}
+
+void ProcFree(void)
+{
+    ULONG i;
+    for (i = 0; i < BUCKETS; i++)
+        while (!IsListEmpty(&gProcs[i]))
+            ExFreePoolWithTag(CONTAINING_RECORD(RemoveHeadList(&gProcs[i]), PROC, Link), GSW_TAG);
+}
+
+BOOLEAN ProcIsIsolated(HANDLE pid)
+{
+    KIRQL irql; PROC *p; BOOLEAN r;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    r = p && p->Isolated;
+    KeReleaseSpinLock(&gProcLock, irql);
+    return r;
+}
+
+BOOLEAN ProcIsKnown(HANDLE pid)
+{
+    KIRQL irql; BOOLEAN r;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    r = Find(pid) != NULL;
+    KeReleaseSpinLock(&gProcLock, irql);
+    return r;
+}
+
+/* Isolation is one-way: an existing isolated entry is never cleared. */
+NTSTATUS ProcSet(HANDLE pid, BOOLEAN isolated)
+{
+    KIRQL irql; PROC *p, *fresh;
+    fresh = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*fresh), GSW_TAG);
+    if (!fresh) return STATUS_INSUFFICIENT_RESOURCES;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    if (p) {
+        if (isolated) p->Isolated = TRUE;
+    } else {
+        fresh->Pid = pid;
+        fresh->Isolated = isolated;
+        InsertHeadList(&gProcs[Bucket(pid)], &fresh->Link);
+        fresh = NULL;
+    }
+    KeReleaseSpinLock(&gProcLock, irql);
+    if (fresh) ExFreePoolWithTag(fresh, GSW_TAG);
+    return STATUS_SUCCESS;
+}
+
+void ProcRemove(HANDLE pid)
+{
+    KIRQL irql; PROC *p;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    if (p) RemoveEntryList(&p->Link);
+    KeReleaseSpinLock(&gProcLock, irql);
+    if (p) ExFreePoolWithTag(p, GSW_TAG);
+}
+
+GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path)
+{
+    GSW_CLASS c;
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&gPolicyLock);
+    c = GswClassify(gRules, gRuleCount, kind, path->Buffer, path->Length / sizeof(WCHAR));
+    ExReleasePushLockShared(&gPolicyLock);
+    KeLeaveCriticalRegion();
+    return c;
+}
+
+BOOLEAN PolicyHasRuleBeneath(GSW_KIND kind, PCUNICODE_STRING path)
+{
+    BOOLEAN r;
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&gPolicyLock);
+    r = GswHasRuleBeneath(gRules, gRuleCount, kind, path->Buffer, path->Length / sizeof(WCHAR)) != 0;
+    ExReleasePushLockShared(&gPolicyLock);
+    KeLeaveCriticalRegion();
+    return r;
+}
+
+void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path)
+{
+    KIRQL irql; GSW_LOG_ENTRY e;
+    /* path may be paged: copy it before raising IRQL */
+    RtlZeroMemory(&e, sizeof(e));
+    e.Pid = HandleToULong(pid);
+    e.Kind = kind;
+    if (path && path->Buffer)
+        RtlCopyMemory(e.Path, path->Buffer,
+                      min(path->Length, (GSW_MAX_PATH - 1) * sizeof(WCHAR)));
+    KeAcquireSpinLock(&gLogLock, &irql);
+    gLog->Entries[gLog->Total % GSW_LOG_ENTRIES] = e;
+    gLog->Total++;
+    KeReleaseSpinLock(&gLogLock, irql);
+}
+
+static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
+{
+    GSW_RULE *rules = NULL, *old;
+    unsigned int count, i;
+    if (size < FIELD_OFFSET(GSW_POLICY_MSG, Rules)) return STATUS_INVALID_PARAMETER;
+    count = msg->Count;
+    if (count > GSW_MAX_RULES || msg->NetMode > GSW_NET_NONE ||
+        size < FIELD_OFFSET(GSW_POLICY_MSG, Rules) + count * sizeof(GSW_RULE))
+        return STATUS_INVALID_PARAMETER;
+    if (count) {
+        /* paged: only touched at <= APC_LEVEL */
+        rules = ExAllocatePool2(POOL_FLAG_PAGED, count * sizeof(GSW_RULE), GSW_TAG);
+        if (!rules) return STATUS_INSUFFICIENT_RESOURCES;
+        RtlCopyMemory(rules, msg->Rules, count * sizeof(GSW_RULE));
+        for (i = 0; i < count; i++)
+            if (rules[i].Length > GSW_MAX_PATH) {
+                ExFreePoolWithTag(rules, GSW_TAG);
+                return STATUS_INVALID_PARAMETER;
+            }
+    }
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&gPolicyLock);
+    old = gRules;
+    gRules = rules;
+    gRuleCount = count;
+    ExReleasePushLockExclusive(&gPolicyLock);
+    KeLeaveCriticalRegion();
+    InterlockedExchange(&gNetMode, (LONG)msg->NetMode);
+    if (old) ExFreePoolWithTag(old, GSW_TAG);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS OnMessage(PVOID cookie, PVOID in, ULONG inLen, PVOID out, ULONG outLen, PULONG retLen)
+{
+    NTSTATUS status = STATUS_INVALID_PARAMETER;
+    PVOID copy = NULL;
+    UNREFERENCED_PARAMETER(cookie);
+    *retLen = 0;
+    if (!in || inLen < sizeof(GSW_HEADER) ||
+        inLen > FIELD_OFFSET(GSW_POLICY_MSG, Rules) + GSW_MAX_RULES * sizeof(GSW_RULE))
+        return STATUS_INVALID_PARAMETER;
+
+    copy = ExAllocatePool2(POOL_FLAG_PAGED, inLen, GSW_TAG);
+    if (!copy) return STATUS_INSUFFICIENT_RESOURCES;
+    __try {
+        RtlCopyMemory(copy, in, inLen); /* user buffer */
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ExFreePoolWithTag(copy, GSW_TAG);
+        return GetExceptionCode();
+    }
+
+    if (ProcIsIsolated(PsGetCurrentProcessId())) {
+        ExFreePoolWithTag(copy, GSW_TAG);
+        return STATUS_ACCESS_DENIED;
+    }
+
+    switch (((GSW_HEADER *)copy)->Command) {
+    case GSW_CMD_SET_POLICY:
+        status = SetPolicy(copy, inLen);
+        break;
+    case GSW_CMD_ISOLATE:
+        if (inLen >= sizeof(GSW_ISOLATE_MSG)) {
+            HANDLE pid = ULongToHandle(((GSW_ISOLATE_MSG *)copy)->Pid);
+            PEPROCESS process;
+            status = PsLookupProcessByProcessId(pid, &process);
+            if (NT_SUCCESS(status)) {
+                /* an administrator token cannot be contained by these rules */
+                status = ProcessIsElevated(process) ? STATUS_NOT_SUPPORTED : ProcSet(pid, TRUE);
+                ObDereferenceObject(process);
+            }
+        }
+        break;
+    case GSW_CMD_GET_LOG:
+        if (out && outLen >= sizeof(GSW_LOG_REPLY)) {
+            GSW_LOG_REPLY *snap = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*snap), GSW_TAG);
+            KIRQL irql;
+            if (!snap) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            KeAcquireSpinLock(&gLogLock, &irql);
+            RtlCopyMemory(snap, gLog, sizeof(*snap));
+            KeReleaseSpinLock(&gLogLock, irql);
+            __try {
+                RtlCopyMemory(out, snap, sizeof(*snap));
+                *retLen = sizeof(*snap);
+                status = STATUS_SUCCESS;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                status = GetExceptionCode();
+            }
+            ExFreePoolWithTag(snap, GSW_TAG);
+        }
+        break;
+    }
+    ExFreePoolWithTag(copy, GSW_TAG);
+    return status;
+}
+
+static NTSTATUS OnConnect(PFLT_PORT client, PVOID serverCookie, PVOID ctx, ULONG size, PVOID *cookie)
+{
+    UNREFERENCED_PARAMETER(serverCookie);
+    UNREFERENCED_PARAMETER(ctx);
+    UNREFERENCED_PARAMETER(size);
+    *cookie = NULL;
+    if (ProcIsIsolated(PsGetCurrentProcessId())) return STATUS_ACCESS_DENIED;
+    *cookie = client; /* per connection: the tray and gswctl may both be connected */
+    return STATUS_SUCCESS;
+}
+
+static void OnDisconnect(PVOID cookie)
+{
+    PFLT_PORT client = cookie;
+    FltCloseClientPort(gFilter, &client);
+}
+
+static NTSTATUS PortCreate(void)
+{
+    UNICODE_STRING name = RTL_CONSTANT_STRING(GSW_PORT_NAME);
+    PSECURITY_DESCRIPTOR sd;
+    OBJECT_ATTRIBUTES oa;
+    NTSTATUS status;
+    /* SYSTEM and administrators only */
+    status = FltBuildDefaultSecurityDescriptor(&sd, FLT_PORT_ALL_ACCESS);
+    if (!NT_SUCCESS(status)) return status;
+    InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, sd);
+    status = FltCreateCommunicationPort(gFilter, &gServerPort, &oa, NULL,
+                                        OnConnect, OnDisconnect, OnMessage, 8);
+    FltFreeSecurityDescriptor(sd);
+    return status;
+}
+
+/* Undo whatever was set up; safe on a partial start. */
+static void Cleanup(void)
+{
+    if (gServerPort) { FltCloseCommunicationPort(gServerPort); gServerPort = NULL; }
+    NetworkUnregister();
+    ProcessUnregister();
+    RegistryUnregister();
+    if (gFilter) { FltUnregisterFilter(gFilter); gFilter = NULL; }
+    ProcFree();
+    if (gRules) { ExFreePoolWithTag(gRules, GSW_TAG); gRules = NULL; }
+    if (gLog) { ExFreePoolWithTag(gLog, GSW_TAG); gLog = NULL; }
+}
+
+NTSTATUS Unload(FLT_FILTER_UNLOAD_FLAGS flags)
+{
+    UNREFERENCED_PARAMETER(flags);
+    Cleanup();
+    return STATUS_SUCCESS;
+}
+
+DRIVER_INITIALIZE DriverEntry;
+NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registryPath)
+{
+    NTSTATUS status;
+    UNREFERENCED_PARAMETER(registryPath);
+    ExInitializeDriverRuntime(DrvRtPoolNxOptIn);
+    ProcInit();
+    ExInitializePushLock(&gPolicyLock);
+    KeInitializeSpinLock(&gLogLock);
+    gLog = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*gLog), GSW_TAG);
+    if (!gLog) return STATUS_INSUFFICIENT_RESOURCES;
+
+    status = FilesRegister(driver);
+    if (NT_SUCCESS(status)) status = ProcessRegister();
+    if (NT_SUCCESS(status)) status = RegistryRegister(driver);
+    if (NT_SUCCESS(status)) status = NetworkRegister(driver);
+    if (NT_SUCCESS(status)) status = PortCreate();
+    if (NT_SUCCESS(status)) status = FltStartFiltering(gFilter);
+    if (!NT_SUCCESS(status)) Cleanup();
+    return status;
+}
