@@ -56,15 +56,44 @@ static LONGLONG gLoadTime;
 
 NTKERNELAPI LONGLONG PsGetProcessCreateTimeQuadPart(PEPROCESS Process);
 
+/* TRUE if the token carries administrator power. Judged by what it can do, not by the
+   elevation flag, so a stripped-down copy of an administrator's token passes.
+   Fails closed. IRQL PASSIVE_LEVEL. */
 BOOLEAN ProcessIsElevated(PEPROCESS process)
 {
+    /* take ownership, load driver, tcb, backup, restore, debug */
+    static const ULONG powerful[] = { 9, 10, 7, 17, 18, 20 };
     PACCESS_TOKEN token = PsReferencePrimaryToken(process);
-    TOKEN_ELEVATION *elevation = NULL;
-    BOOLEAN elevated = TRUE; /* fail closed */
-    if (NT_SUCCESS(SeQueryInformationToken(token, TokenElevation, (PVOID *)&elevation))) {
-        elevated = elevation->TokenIsElevated != 0;
-        ExFreePool(elevation);
-    }
+    UCHAR label[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    TOKEN_PRIVILEGES *privileges = NULL;
+    HANDLE handle = NULL;
+    BOOLEAN elevated = TRUE;
+    ULONG length = 0, i, j;
+    PSID sid;
+
+    if (SeTokenIsAdmin(token) ||
+        !NT_SUCCESS(ObOpenObjectByPointer(token, OBJ_KERNEL_HANDLE, NULL, TOKEN_QUERY,
+                                          *SeTokenObjectType, KernelMode, &handle)))
+        goto done;
+    if (!NT_SUCCESS(ZwQueryInformationToken(handle, TokenIntegrityLevel, label, sizeof(label), &length)))
+        goto done;
+    sid = ((TOKEN_MANDATORY_LABEL *)label)->Label.Sid;
+    if (*RtlSubAuthoritySid(sid, *RtlSubAuthorityCountSid(sid) - 1) > SECURITY_MANDATORY_MEDIUM_PLUS_RID)
+        goto done;
+    privileges = ExAllocatePool2(POOL_FLAG_PAGED, PAGE_SIZE, GSW_TAG);
+    if (!privileges || !NT_SUCCESS(ZwQueryInformationToken(handle, TokenPrivileges, privileges,
+                                                          PAGE_SIZE, &length)))
+        goto done;
+    for (i = 0; i < privileges->PrivilegeCount; i++)
+        for (j = 0; j < RTL_NUMBER_OF(powerful); j++)
+            if (privileges->Privileges[i].Luid.LowPart == powerful[j] &&
+                !privileges->Privileges[i].Luid.HighPart)
+                goto done;
+    elevated = FALSE;
+
+done:
+    if (privileges) ExFreePoolWithTag(privileges, GSW_TAG);
+    if (handle) ZwClose(handle);
     PsDereferencePrimaryToken(token);
     return elevated;
 }

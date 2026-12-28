@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -212,9 +213,39 @@ func ctl(args ...string) bool {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := c.CombinedOutput()
 	if err != nil {
-		win.Box(fmt.Sprintf("gswctl failed: %v\n%s", err, out), win.IconErr)
+		reason := strings.TrimSpace(string(out))
+		if reason == "" {
+			reason = err.Error()
+		}
+		if args[0] == "run" && len(args) > 1 {
+			showFailure(filepath.Base(args[1]), reason)
+		} else {
+			win.Box(reason, win.IconErr)
+		}
 	}
 	return err == nil
+}
+
+// showFailure reports a program that did not start, in the same popup as blocked actions.
+func showFailure(program, reason string) {
+	reason, _, _ = strings.Cut(reason, "\n")
+	note(fmt.Sprintf("not started: %q: %s", program, clean(reason)))
+	ownPopup := popup == 0 // started from Explorer: no tray windows in this process
+	if ownPopup {
+		createWindows()
+	}
+	showAlerts([]alert{{program: clean(program), action: "was not started", target: clean(strings.TrimSpace(reason))}})
+	if !ownPopup {
+		return
+	}
+	var m message
+	for len(alerts) > 0 { // until the popup closes
+		if r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0); int32(r) <= 0 {
+			return
+		}
+		translate.Call(uintptr(unsafe.Pointer(&m)))
+		dispatch.Call(uintptr(unsafe.Pointer(&m)))
+	}
 }
 
 func fltmc(verb string) bool {

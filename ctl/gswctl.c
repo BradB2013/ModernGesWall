@@ -199,11 +199,6 @@ bad:
     exit(1);
 }
 
-static void Isolate(DWORD pid)
-{
-    GSW_ISOLATE_MSG m = { { GSW_CMD_ISOLATE }, pid };
-    Send(&m, sizeof(m), NULL, 0);
-}
 
 /* UI limits from policy.txt beside this program; both are blocked unless a line says allow. */
 static DWORD UiLimits(void)
@@ -243,6 +238,118 @@ static BOOL Restrict(HANDLE process)
     return ok;
 }
 
+static void *TokenData(HANDLE token, TOKEN_INFORMATION_CLASS what)
+{
+    DWORD size = 0;
+    void *data;
+    GetTokenInformation(token, what, NULL, 0, &size);
+    data = size ? malloc(size) : NULL;
+    if (!data || !GetTokenInformation(token, what, data, size, &size))
+        Die(L"reading the sign-in token", GetLastError());
+    return data;
+}
+
+/* TRUE if the desktop itself has administrator rights (UAC off, built-in Administrator) */
+static BOOL IsPowerful(HANDLE process)
+{
+    HANDLE token;
+    TOKEN_ELEVATION elevation = { 0 };
+    TOKEN_MANDATORY_LABEL *label;
+    DWORD got, level;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token) ||
+        !GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &got))
+        Die(L"checking the desktop's rights", GetLastError());
+    label = TokenData(token, TokenIntegrityLevel);
+    level = *GetSidSubAuthority(label->Label.Sid, *GetSidSubAuthorityCount(label->Label.Sid) - 1);
+    free(label);
+    CloseHandle(token);
+    return elevation.TokenIsElevated || level > SECURITY_MANDATORY_MEDIUM_RID;
+}
+
+/* A copy of our own sign-in without administrator rights: the Administrators group is
+   deny-only, privileges are removed and integrity is Medium. */
+static HANDLE LimitedToken(SECURITY_ATTRIBUTES *sa)
+{
+    HANDLE own, token;
+    BYTE admins[SECURITY_MAX_SID_SIZE], medium[SECURITY_MAX_SID_SIZE];
+    DWORD adminsSize = sizeof(admins), mediumSize = sizeof(medium), i;
+    SID_AND_ATTRIBUTES disable = { admins, 0 };
+    TOKEN_MANDATORY_LABEL label = { { medium, SE_GROUP_INTEGRITY } };
+    TOKEN_OWNER owner;
+    TOKEN_DEFAULT_DACL dacl = { 0 };
+    TOKEN_USER *user;
+    TOKEN_GROUPS *groups;
+    wchar_t *userText = NULL, *logonText = NULL, sddl[512];
+    BOOL present = FALSE, defaulted;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY |
+                          TOKEN_ADJUST_DEFAULT, &own) ||
+        !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins, &adminsSize) ||
+        !CreateWellKnownSid(WinMediumLabelSid, NULL, medium, &mediumSize) ||
+        !CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 1, &disable,
+                               0, NULL, 0, NULL, &token))
+        Die(L"removing administrator rights", GetLastError());
+
+    /* an administrator's default permissions would lock the program out of its own objects */
+    user = TokenData(own, TokenUser);
+    groups = TokenData(own, TokenGroups);
+    for (i = 0; i < groups->GroupCount; i++)
+        if ((groups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
+            ConvertSidToStringSid(groups->Groups[i].Sid, &logonText);
+    if (!ConvertSidToStringSid(user->User.Sid, &userText))
+        Die(L"naming the user", GetLastError());
+    _snwprintf_s(sddl, ARRAYSIZE(sddl), _TRUNCATE, L"D:(A;;GA;;;%ls)(A;;GA;;;SY)", userText);
+    if (logonText) {
+        size_t n = wcslen(sddl);
+        _snwprintf_s(sddl + n, ARRAYSIZE(sddl) - n, _TRUNCATE, L"(A;;GXGR;;;%ls)", logonText);
+    }
+    sa->nLength = sizeof(*sa);
+    sa->bInheritHandle = FALSE;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, SDDL_REVISION_1,
+            &sa->lpSecurityDescriptor, NULL) ||
+        !GetSecurityDescriptorDacl(sa->lpSecurityDescriptor, &present, &dacl.DefaultDacl, &defaulted))
+        Die(L"setting permissions", GetLastError());
+    owner.Owner = user->User.Sid;
+    if (!SetTokenInformation(token, TokenOwner, &owner, sizeof(owner)) ||
+        !SetTokenInformation(token, TokenDefaultDacl, &dacl, sizeof(dacl)) ||
+        !SetTokenInformation(token, TokenIntegrityLevel, &label,
+                             sizeof(label) + GetLengthSid(medium)))
+        Die(L"removing administrator rights", GetLastError());
+    LocalFree(userText);
+    LocalFree(logonText);
+    free(user);
+    free(groups);
+    CloseHandle(own);
+    return token; /* sa is used until the program has started */
+}
+
+static void StartFailed(void)
+{
+    DWORD error = GetLastError();
+    if (error == ERROR_ELEVATION_REQUIRED) {
+        fwprintf(stderr, L"It needs administrator rights, so it cannot run isolated.\n");
+        exit(1);
+    }
+    Die(L"Starting the program", error);
+}
+
+static void IsolationFailed(HRESULT hr)
+{
+    if (hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) {
+        fwprintf(stderr, L"It has administrator rights, so it cannot be isolated.\n");
+        exit(1);
+    }
+    Die(L"isolating", (unsigned long)hr);
+}
+
+static void Isolate(DWORD pid)
+{
+    GSW_ISOLATE_MSG m = { { GSW_CMD_ISOLATE }, pid };
+    DWORD got;
+    HRESULT hr = FilterSendMessage(gPort, &m, sizeof(m), NULL, 0, &got);
+    if (FAILED(hr)) IsolationFailed(hr);
+}
+
 /* Start a program as a child of the desktop shell (so unelevated), isolated before it runs. */
 static void Run(int argc, wchar_t **argv)
 {
@@ -263,7 +370,7 @@ static void Run(int argc, wchar_t **argv)
         used += n;
     }
     GetWindowThreadProcessId(GetShellWindow(), &shellPid);
-    shell = OpenProcess(PROCESS_CREATE_PROCESS, FALSE, shellPid);
+    shell = OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid);
     if (!shell) Die(L"opening the desktop shell", GetLastError());
 
     si.StartupInfo.cb = sizeof(si);
@@ -274,15 +381,26 @@ static void Run(int argc, wchar_t **argv)
                                    &shell, sizeof(shell), NULL, NULL))
         Die(L"preparing program start", GetLastError());
     if (!GetEnvironmentVariable(L"USERPROFILE", home, MAX_PATH)) wcscpy_s(home, MAX_PATH, L"C:\\");
-    if (!CreateProcess(NULL, cmd, NULL, NULL, FALSE,
-                       CREATE_SUSPENDED | CREATE_NEW_CONSOLE | EXTENDED_STARTUPINFO_PRESENT,
-                       NULL, home, &si.StartupInfo, &pi))
-        Die(L"starting program", GetLastError());
+    if (IsPowerful(shell)) {
+        /* the desktop is elevated, so a child of it would be too */
+        SECURITY_ATTRIBUTES sa = { 0 };
+        STARTUPINFO plain = { sizeof(plain) };
+        HANDLE token = LimitedToken(&sa);
+        if (!CreateProcessAsUser(token, NULL, cmd, &sa, &sa, FALSE, CREATE_SUSPENDED | CREATE_NEW_CONSOLE,
+                                 NULL, home, &plain, &pi))
+            StartFailed();
+        CloseHandle(token);
+        LocalFree(sa.lpSecurityDescriptor);
+    } else if (!CreateProcess(NULL, cmd, NULL, NULL, FALSE,
+                              CREATE_SUSPENDED | CREATE_NEW_CONSOLE | EXTENDED_STARTUPINFO_PRESENT,
+                              NULL, home, &si.StartupInfo, &pi)) {
+        StartFailed();
+    }
     {
         GSW_ISOLATE_MSG m = { { GSW_CMD_ISOLATE }, pi.dwProcessId };
         DWORD got;
         HRESULT hr = FilterSendMessage(gPort, &m, sizeof(m), NULL, 0, &got);
-        if (FAILED(hr)) { TerminateProcess(pi.hProcess, 1); Die(L"isolating", (unsigned long)hr); }
+        if (FAILED(hr)) { TerminateProcess(pi.hProcess, 1); IsolationFailed(hr); }
     }
     if (!Restrict(pi.hProcess)) {
         DWORD error = GetLastError();
@@ -314,7 +432,10 @@ int wmain(int argc, wchar_t **argv)
     HRESULT hr;
     if (argc < 2) goto usage;
     hr = FilterConnectCommunicationPort(GSW_PORT_NAME, 0, NULL, 0, NULL, &gPort);
-    if (FAILED(hr)) Die(L"connecting to driver (loaded? elevated?)", (unsigned long)hr);
+    if (FAILED(hr)) {
+        fwprintf(stderr, L"Protection is not running. Choose Start protection. (0x%08lx)\n", (unsigned long)hr);
+        return 1;
+    }
     if (!wcscmp(argv[1], L"apply") && argc == 3) Apply(argv[2]);
     else if (!wcscmp(argv[1], L"run") && argc >= 3) Run(argc - 2, argv + 2);
     else if (!wcscmp(argv[1], L"isolate") && argc == 3) Isolate(wcstoul(argv[2], NULL, 10));

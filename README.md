@@ -41,6 +41,10 @@ Rules are not saved across reboots; run `apply` again after loading.
   each application sees only its own copies; the store is in the profile of the user who
   applied the policy; deleting a copy brings the original back; system drive only; 64 MB per file.
 
+On a desktop with administrator rights (UAC off or the built-in Administrator), Run
+isolated removes those rights from the program it starts. Programs that start isolated
+automatically are still refused there, and programs that need administrator rights will not run.
+
 ## Not yet equal to GeSWall
 - Keyboard logging and screen capture are not blocked.
 - Clipboard and window limits use job objects: they fail for processes already in another job
