@@ -45,6 +45,9 @@ On a desktop with administrator rights (UAC off or the built-in Administrator), 
 isolated removes those rights from the program it starts. Programs that start isolated
 automatically are still refused there, and programs that need administrator rights will not run.
 
+**Isolated Edge** in the tray starts Edge with its own profile in %LOCALAPPDATA%\GswEdge and
+without the clipboard and window locks (`ui allow` in its application entry).
+
 ## Not yet equal to GeSWall
 - Keyboard logging and screen capture are not blocked.
 - Clipboard and window limits use job objects: they fail for processes already in another job

@@ -107,7 +107,7 @@ const (
 	nifMessage, nifIcon       = 1, 2
 	nifTip, nifInfo           = 4, 0x10
 
-	menuHistory, menuRun, menuStart, menuStop, menuExit, menuList, menuBrowse, menuSettings, menuFiles = 1, 2, 3, 4, 5, 6, 7, 8, 9
+	menuHistory, menuRun, menuStart, menuStop, menuExit, menuList, menuBrowse, menuSettings, menuFiles, menuEdge = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 )
 
 var (
@@ -268,6 +268,9 @@ func menu(wnd uintptr) {
 	add(menuSettings, "Settings...")
 	add(menuHistory, "Open history")
 	if protected {
+		if edgePath() != "" {
+			add(menuEdge, "Isolated Edge")
+		}
 		add(menuBrowse, "Run isolated...")
 		add(menuRun, "Open isolated Command Prompt")
 		add(menuStop, "Stop protection")
@@ -281,6 +284,8 @@ func menu(wnd uintptr) {
 	id, _, _ := trackMenu.Call(m, 0x100 /* return the id */, uintptr(p.X), uintptr(p.Y), 0, wnd, 0)
 	destroyMenu.Call(m)
 	switch id {
+	case menuEdge:
+		isolatedEdge()
 	case menuBrowse:
 		runIsolated()
 	case menuSettings:

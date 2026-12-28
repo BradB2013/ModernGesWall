@@ -276,16 +276,16 @@ func showSettings() {
 // ---- policy editor ----
 
 var (
-	editor                                        *dialog
-	appList, ruleList, rulePath, titleLabel       uintptr
-	modeButtons, appNet, permButtons, kindButtons []uintptr
-	draft                                         *policy.Policy
-	current                                       int // 0 = all programs, else application current-1
-	modeValues                                    = []string{"normal", "always", "never"}
-	appNetValues                                  = []string{"", "all", "internet", "none"}
-	permValues                                    = []string{"allow", "readonly", "deny", "redirect"}
-	kindValues                                    = []string{"file", "reg"}
-	verbLabel                                     = map[string]string{
+	editor                                         *dialog
+	appList, ruleList, rulePath, titleLabel, uiBox uintptr
+	modeButtons, appNet, permButtons, kindButtons  []uintptr
+	draft                                          *policy.Policy
+	current                                        int // 0 = all programs, else application current-1
+	modeValues                                     = []string{"normal", "always", "never"}
+	appNetValues                                   = []string{"", "all", "internet", "none"}
+	permValues                                     = []string{"allow", "readonly", "deny", "redirect"}
+	kindValues                                     = []string{"file", "reg"}
+	verbLabel                                      = map[string]string{
 		"writable": "Allow", "readonly": "Read only", "secret": "Deny", "redirect-path": "Redirect",
 		"reg-writable": "Allow", "reg-readonly": "Read only", "reg-secret": "Deny",
 	}
@@ -328,6 +328,8 @@ func showSelection() {
 	}
 	choose(modeButtons, modeValues, mode)
 	choose(appNet, appNetValues, net)
+	enableWindow.Call(uiBox, enable)
+	check(uiBox, enable == 1 && draft.Apps[current-1].UI)
 	refreshRules()
 }
 
@@ -418,6 +420,8 @@ func editorClick(id uintptr) {
 		}
 	case id == 9:
 		showWindow.Call(editor.wnd, 0)
+	case id == 10 && current > 0 && current <= len(draft.Apps):
+		draft.Apps[current-1].UI = checked(uiBox)
 	case current > 0 && current <= len(draft.Apps) && id >= 30 && id < 40:
 		a := &draft.Apps[current-1]
 		a.Mode = chosen(modeButtons, modeValues, a.Mode)
@@ -452,6 +456,7 @@ func showEditor() {
 		d.add("BUTTON", "Remove rule", 0, 666, 442, 104, 28, 7)
 		d.add("BUTTON", "Save and apply", 0, 540, 482, 130, 30, 8)
 		d.add("BUTTON", "Cancel", 0, 680, 482, 90, 30, 9)
+		uiBox = d.add("BUTTON", "Allow clipboard and windows", 3|0x20000, 262, 486, 260, 22, 10)
 		choose(permButtons, permValues, "deny")
 		choose(kindButtons, kindValues, "file")
 		editor = d

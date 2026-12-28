@@ -139,6 +139,8 @@ static void Apply(const wchar_t *file)
         /* enforced by user-mode job limits, not by the driver */
         if (!wcscmp(verb, L"clipboard") || !wcscmp(verb, L"windows")) {
             if (wcscmp(arg, L"block") && wcscmp(arg, L"allow")) goto bad;
+        } else if (!wcscmp(verb, L"ui")) {
+            if (!program || (wcscmp(arg, L"block") && wcscmp(arg, L"allow"))) goto bad;
         } else if (!wcscmp(verb, L"level")) {
             if (!wcscmp(arg, L"manual")) msg->Level = GSW_LEVEL_MANUAL;
             else if (!wcscmp(arg, L"listed")) msg->Level = GSW_LEVEL_LISTED;
@@ -200,35 +202,65 @@ bad:
 }
 
 
-/* UI limits from policy.txt beside this program; both are blocked unless a line says allow. */
-static DWORD UiLimits(void)
+/* UI limits from policy.txt beside this program; both are blocked unless a line says
+   allow. *exempt is set if the entry for this program says "ui allow". */
+static DWORD UiLimits(const wchar_t *program, BOOL *exempt)
 {
     DWORD clip = JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
     DWORD wins = JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
                  JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_GLOBALATOMS |
                  JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS;
-    wchar_t path[MAX_PATH], line[1024], verb[32], arg[32], *slash;
+    wchar_t path[MAX_PATH], line[1024], entry[1024], *slash;
+    BOOL inApp = FALSE, ours = FALSE;
     FILE *f;
     DWORD n = GetModuleFileName(NULL, path, MAX_PATH);
+    *exempt = FALSE;
     if (!n || n >= MAX_PATH || !(slash = wcsrchr(path, L'\\'))) return clip | wins;
     if (wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"policy.txt") ||
         _wfopen_s(&f, path, L"rt, ccs=UTF-8"))
         return clip | wins;
     while (fgetws(line, 1024, f)) {
-        if (swscanf_s(line, L"%31ls %31ls", verb, 32, arg, 32) != 2 || wcscmp(arg, L"allow")) continue;
-        if (!wcscmp(verb, L"clipboard")) clip = 0;
-        if (!wcscmp(verb, L"windows")) wins = 0;
+        wchar_t *verb = line, *arg;
+        size_t len;
+        line[wcscspn(line, L"\r\n")] = 0;
+        while (*verb == L' ' || *verb == L'\t') verb++;
+        arg = verb + wcscspn(verb, L" \t");
+        if (*arg) *arg++ = 0;
+        while (*arg == L' ' || *arg == L'\t') arg++;
+        for (len = wcslen(arg); len && (arg[len - 1] == L' ' || arg[len - 1] == L'\t'); ) arg[--len] = 0;
+        if (!wcscmp(verb, L"app")) {
+            wchar_t *file = arg + wcscspn(arg, L" \t");
+            while (*file == L' ' || *file == L'\t') file++;
+            inApp = TRUE;
+            ours = ExpandEnvironmentStrings(file, entry, 1024) && !_wcsicmp(entry, program);
+        } else if (!wcscmp(verb, L"end")) {
+            inApp = ours = FALSE;
+        } else if (!wcscmp(verb, L"ui")) {
+            if (ours && !wcscmp(arg, L"allow")) *exempt = TRUE;
+        } else if (!inApp && !wcscmp(arg, L"allow")) {
+            if (!wcscmp(verb, L"clipboard")) clip = 0;
+            if (!wcscmp(verb, L"windows")) wins = 0;
+        }
     }
     fclose(f);
     return clip | wins;
 }
 
 /* One job shared by all isolated programs; the tray keeps its name alive. */
-static BOOL Restrict(HANDLE process)
+static BOOL Restrict(HANDLE process, const wchar_t *program)
 {
-    JOBOBJECT_BASIC_UI_RESTRICTIONS ui = { UiLimits() };
+    JOBOBJECT_BASIC_UI_RESTRICTIONS ui = { 0 };
+    BOOL exempt, ok;
     HANDLE job;
-    BOOL ok;
+    ui.UIRestrictionsClass = UiLimits(program, &exempt);
+    if (exempt) {
+        /* a job with no limits tells the tray to leave this program and its children alone */
+        job = CreateJobObject(NULL, L"Local\\GswOpenJob");
+        if (!job) return FALSE;
+        ok = AssignProcessToJobObject(job, process);
+        CloseHandle(job);
+        return ok;
+    }
     if (!ui.UIRestrictionsClass) return TRUE;
     job = CreateJobObject(NULL, L"Local\\GswUiJob");
     if (!job) return FALSE;
@@ -402,7 +434,7 @@ static void Run(int argc, wchar_t **argv)
         HRESULT hr = FilterSendMessage(gPort, &m, sizeof(m), NULL, 0, &got);
         if (FAILED(hr)) { TerminateProcess(pi.hProcess, 1); IsolationFailed(hr); }
     }
-    if (!Restrict(pi.hProcess)) {
+    if (!Restrict(pi.hProcess, argv[0])) {
         DWORD error = GetLastError();
         TerminateProcess(pi.hProcess, 1);
         Die(L"restricting clipboard and windows", error);

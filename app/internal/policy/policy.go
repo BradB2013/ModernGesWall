@@ -8,6 +8,7 @@ type Rule struct{ Verb, Path string }
 type App struct {
 	Mode, Path, Net string // Mode: always, never, normal. Net: "" means default.
 	Rules           []Rule
+	UI              bool // may use the clipboard and other programs' windows
 }
 
 type Policy struct {
@@ -16,6 +17,12 @@ type Policy struct {
 	Global                       []Rule
 	Apps                         []App
 	Comments                     []string
+}
+
+// Exempt reports whether the entry for this program lifts the clipboard and window locks.
+func (p *Policy) Exempt(path string) bool {
+	i := p.app(path)
+	return i >= 0 && p.Apps[i].UI
 }
 
 // RuleVerbs are the resource rule verbs, shared by all programs and by one program.
@@ -71,6 +78,10 @@ func Parse(text string) *Policy {
 			} else {
 				p.Net = arg
 			}
+		case verb == "ui":
+			if current >= 0 {
+				p.Apps[current].UI = arg == "allow"
+			}
 		case verb == "level":
 			p.Level = arg
 		case verb == "clipboard":
@@ -115,6 +126,9 @@ func (p *Policy) String() string {
 		lines = append(lines, "app "+a.Mode+" "+a.Path)
 		if a.Net != "" {
 			lines = append(lines, "net "+a.Net)
+		}
+		if a.UI {
+			lines = append(lines, "ui allow")
 		}
 		for _, r := range a.Rules {
 			lines = append(lines, r.Verb+" "+r.Path)
