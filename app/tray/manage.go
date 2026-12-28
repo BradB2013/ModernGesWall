@@ -495,7 +495,7 @@ func redirectedClick(id uintptr) {
 		}
 		path := copies[i]
 		if win.Box("Delete this private copy?\n\n"+clean(path), win.YesNo|win.IconWrn|win.DefNo) == win.IDYes {
-			if err := os.Remove(path); err != nil {
+			if err := deleteCopy(path); err != nil {
 				win.Box(err.Error(), win.IconErr)
 			}
 			scanRedirected()
@@ -504,7 +504,7 @@ func redirectedClick(id uintptr) {
 		if win.Box("Delete ALL private copies? Changes made by isolated programs will be lost.",
 			win.YesNo|win.IconWrn|win.DefNo) == win.IDYes {
 			for _, path := range append([]string{}, copies...) {
-				os.Remove(path)
+				deleteCopy(path)
 			}
 			scanRedirected()
 		}
@@ -552,12 +552,77 @@ func hasLabel(path string) bool {
 	return int32(status) >= 0 && (out[6] != 0 || out[7] != 0) // value length
 }
 
+var (
+	finalPath = kernel32.NewProc("GetFinalPathNameByHandleW")
+	setByID   = kernel32.NewProc("SetFileInformationByHandle")
+)
+
+// openSelf opens a file or folder itself, not what a link at that name points to.
+func openSelf(path string, access uint32) (syscall.Handle, error) {
+	return syscall.CreateFile(win.U(path), access, 7, nil, syscall.OPEN_EXISTING,
+		0x00200000|0x02000000 /* open reparse point, backup semantics */, 0)
+}
+
+func nameOf(h syscall.Handle, flags uintptr) (string, error) {
+	var buf [2048]uint16
+	n, _, err := finalPath.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), flags)
+	if n == 0 || int(n) >= len(buf) {
+		return "", err
+	}
+	return strings.TrimPrefix(syscall.UTF16ToString(buf[:n]), `\\?\`), nil
+}
+
+// devicePath refuses a path that leads through a link somewhere else.
+func devicePath(path string) (string, error) {
+	h, err := openSelf(path, 0x80 /* read attributes */)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.CloseHandle(h)
+	real, err := nameOf(h, 0)
+	if err != nil || !strings.EqualFold(real, path) {
+		return "", fmt.Errorf("%s leads through a link; not changed", clean(path))
+	}
+	return nameOf(h, 2 /* \Device\... form */)
+}
+
+// deleteCopy deletes one file in the store, by handle, only if it really is in the store.
+func deleteCopy(path string) error {
+	rootHandle, err := openSelf(storePath(), 0x80)
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(rootHandle)
+	root, err := nameOf(rootHandle, 0)
+	if err != nil {
+		return err
+	}
+	h, err := openSelf(path, 0x10000|0x80 /* delete */)
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(h)
+	real, err := nameOf(h, 0)
+	if err != nil || !strings.EqualFold(real, root+strings.TrimPrefix(path, storePath())) {
+		return fmt.Errorf("%s leads out of the store; not deleted", clean(path))
+	}
+	gone := int32(1)
+	if ok, _, err := setByID.Call(uintptr(h), 4 /* disposition */, uintptr(unsafe.Pointer(&gone)), 1); ok == 0 {
+		return err
+	}
+	return nil
+}
+
 func setLabel(path string, untrusted bool) error {
 	var msg struct {
 		Command, Untrusted, Length uint32
 		Path                       [1024]uint16
 	}
-	nt, err := syscall.UTF16FromString(`\??\` + path)
+	device, err := devicePath(path)
+	if err != nil {
+		return err
+	}
+	nt, err := syscall.UTF16FromString(device)
 	if err != nil || len(nt) > len(msg.Path) {
 		return fmt.Errorf("path too long")
 	}

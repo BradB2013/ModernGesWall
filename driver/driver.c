@@ -160,6 +160,22 @@ void ProcSetApp(HANDLE pid, ULONG app, ULONG net)
     KeReleaseSpinLock(&gProcLock, irql);
 }
 
+/* running programs pick up a changed network setting */
+static void ProcRefreshNet(const ULONG *ids, const ULONG *nets, ULONG count)
+{
+    KIRQL irql; ULONG i, j; PLIST_ENTRY e;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    for (i = 0; i < BUCKETS; i++)
+        for (e = gProcs[i].Flink; e != &gProcs[i]; e = e->Flink) {
+            PROC *p = CONTAINING_RECORD(e, PROC, Link);
+            if (!p->App) continue;
+            p->Net = 0;
+            for (j = 0; j < count; j++)
+                if (ids[j] == p->App) p->Net = nets[j];
+        }
+    KeReleaseSpinLock(&gProcLock, irql);
+}
+
 GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path, ULONG app)
 {
     GSW_CLASS c;
@@ -237,7 +253,8 @@ void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path)
 static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
 {
     GSW_RULE *rules = NULL, *old;
-    unsigned int count, i;
+    unsigned int count, i, apps = 0;
+    ULONG ids[GSW_MAX_APPS], nets[GSW_MAX_APPS];
     if (size < (ULONG)FIELD_OFFSET(GSW_POLICY_MSG, Rules)) return STATUS_INVALID_PARAMETER;
     count = msg->Count;
     if (count > GSW_MAX_RULES || msg->NetMode > GSW_NET_NONE || msg->Level > GSW_LEVEL_ALL ||
@@ -250,11 +267,17 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
         if (!rules) return STATUS_INSUFFICIENT_RESOURCES;
         RtlCopyMemory(rules, msg->Rules, count * sizeof(GSW_RULE));
         for (i = 0; i < count; i++)
-            if (rules[i].Length > GSW_MAX_PATH || rules[i].App > GSW_MAX_APPS || rules[i].Net > GSW_NET_NONE + 1) {
+            if (rules[i].Length > GSW_MAX_PATH || rules[i].Net > GSW_NET_NONE + 1) {
                 ExFreePoolWithTag(rules, GSW_TAG);
                 return STATUS_INVALID_PARAMETER;
             }
     }
+    /* collected while the new rules are still ours: they are paged, the process lock is not */
+    for (i = 0; i < count && apps < GSW_MAX_APPS; i++)
+        if (rules[i].Kind == GSW_KIND_PROGRAM && rules[i].App) {
+            ids[apps] = rules[i].App;
+            nets[apps++] = rules[i].Net;
+        }
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&gPolicyLock);
     old = gRules;
@@ -267,6 +290,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     KeLeaveCriticalRegion();
     InterlockedExchange(&gNetMode, (LONG)msg->NetMode);
     InterlockedExchange(&gLevel, (LONG)msg->Level);
+    ProcRefreshNet(ids, nets, apps);
     if (old) ExFreePoolWithTag(old, GSW_TAG);
     return STATUS_SUCCESS;
 }

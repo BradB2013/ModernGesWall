@@ -31,7 +31,8 @@ typedef struct {
 } GSW_RULE;
 
 /* Class of the longest rule of this kind that is a whole-component prefix of path.
-   The application's own rules win over rules for all programs. */
+   The application's own rules win over rules for all programs, except that a more
+   specific "secret" rule for all programs still applies. */
 GSW_CLASS GswClassify(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
                       const GSW_WCHAR *path, unsigned int length, unsigned int app);
 /* Program rule for this image, or null. An application entry wins over a plain isolate line. */

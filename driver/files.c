@@ -45,6 +45,14 @@ static void Label(PFILE_OBJECT file)
 
 #include "redirect.h"
 
+static GSW_CLASS ClassFor(PFLT_CALLBACK_DATA data, PFLT_FILE_NAME_INFORMATION info)
+{
+    ULONG app = ProcApp(ULongToHandle(FltGetRequestorProcessId(data)));
+    GSW_CLASS cls;
+    if (StoreClass(&info->Name, &info->Volume, app, &cls)) return cls;
+    return PolicyClass(GSW_KIND_FILE, &info->Name, app);
+}
+
 /* TRUE if allowed. Fails closed when the name cannot be obtained. */
 static BOOLEAN Check(PFLT_CALLBACK_DATA data, BOOLEAN wantsWrite, BOOLEAN wantsRead)
 {
@@ -54,9 +62,7 @@ static BOOLEAN Check(PFLT_CALLBACK_DATA data, BOOLEAN wantsWrite, BOOLEAN wantsR
     NTSTATUS status = FltGetFileNameInformation(data,
         FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info);
     if (!NT_SUCCESS(status)) return FALSE; /* fail closed */
-    cls = PolicyClass(GSW_KIND_FILE, &info->Name,
-                      ProcApp(ULongToHandle(FltGetRequestorProcessId(data))));
-    if (InStore(&info->Name)) cls = GSW_CLASS_WRITABLE;
+    cls = ClassFor(data, info);
     ok = TRUE;
     if (wantsWrite) ok = (BOOLEAN)GswAllowed(cls, 1);
     if (ok && wantsRead) ok = (BOOLEAN)GswAllowed(cls, 0);
@@ -87,6 +93,12 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
     wantsWrite = (access & WRITE_ACCESS_BITS) != 0 || disposition != FILE_OPEN ||
                  (options & FILE_DELETE_ON_CLOSE) != 0;
     wantsRead = (access & READ_ACCESS_BITS) != 0;
+    /* complete-if-oplocked would deadlock the copying and labeling below */
+    if (wantsWrite && (options & FILE_COMPLETE_IF_OPLOCKED)) {
+        data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
     /* may rewrite the request to point at a private copy */
     if (!(options & (FILE_OPEN_BY_FILE_ID | FILE_DIRECTORY_FILE))) {
         FLT_PREOP_CALLBACK_STATUS result;
@@ -94,9 +106,8 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
             return result;
     }
 
-    /* by-ID opens have no path to match; complete-if-oplocked would deadlock the labeling */
+    /* by-ID opens have no path to match */
     if ((options & FILE_OPEN_BY_FILE_ID) ||
-        (wantsWrite && (options & FILE_COMPLETE_IF_OPLOCKED)) ||
         !Check(data, wantsWrite, wantsRead)) {
         data->IoStatus.Status = STATUS_ACCESS_DENIED;
         data->IoStatus.Information = 0;
@@ -113,7 +124,8 @@ NTSTATUS FileSetLabel(PUNICODE_STRING path, BOOLEAN untrusted)
     HANDLE handle;
     PFILE_OBJECT file;
     NTSTATUS status;
-    InitializeObjectAttributes(&oa, path, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    /* the tray sends a \Device\ path it has already resolved; follow no links */
+    InitializeObjectAttributes(&oa, path, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, NULL, NULL);
     status = FltCreateFileEx(gFilter, NULL, &handle, &file, FILE_READ_EA | FILE_WRITE_EA | SYNCHRONIZE,
         &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0,
@@ -191,8 +203,7 @@ static FLT_PREOP_CALLBACK_STATUS PreSetInfo(PFLT_CALLBACK_DATA data, PCFLT_RELAT
         r->RootDirectory, r->FileName, r->FileNameLength,
         FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &dest);
     if (!NT_SUCCESS(status)) return Deny(data, NULL);
-    if (!InStore(&dest->Name) && !GswAllowed(PolicyClass(GSW_KIND_FILE, &dest->Name,
-            ProcApp(ULongToHandle(FltGetRequestorProcessId(data)))), 1)) {
+    if (!GswAllowed(ClassFor(data, dest), 1)) {
         FLT_PREOP_CALLBACK_STATUS res = Deny(data, &dest->Name);
         FltReleaseFileNameInformation(dest);
         return res;
@@ -201,7 +212,24 @@ static FLT_PREOP_CALLBACK_STATUS PreSetInfo(PFLT_CALLBACK_DATA data, PCFLT_RELAT
     return FLT_PREOP_SUCCESS_NO_CALLBACK;
 }
 
+#ifndef FSCTL_SET_REPARSE_POINT_EX
+#define FSCTL_SET_REPARSE_POINT_EX CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 259, METHOD_BUFFERED, FILE_SPECIAL_ACCESS)
+#endif
+
+/* Isolated programs may not create junctions or other links: they could point the
+   store, or a tool that tidies it, at protected files. */
+static FLT_PREOP_CALLBACK_STATUS PreFsControl(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, PVOID *ctx)
+{
+    ULONG code = data->Iopb->Parameters.FileSystemControl.Common.FsControlCode;
+    UNREFERENCED_PARAMETER(objs);
+    UNREFERENCED_PARAMETER(ctx);
+    if ((code != FSCTL_SET_REPARSE_POINT && code != FSCTL_SET_REPARSE_POINT_EX) || !FromIsolated(data))
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    return Deny(data, NULL);
+}
+
 static const FLT_OPERATION_REGISTRATION Ops[] = {
+    { IRP_MJ_FILE_SYSTEM_CONTROL, 0, PreFsControl, NULL },
     { IRP_MJ_CREATE, 0, PreCreate, PostCreate },
     { IRP_MJ_SET_INFORMATION, 0, PreSetInfo, NULL },
     { IRP_MJ_OPERATION_END }

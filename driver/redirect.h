@@ -5,15 +5,64 @@
 #define COPY_CHUNK (64 * 1024)
 #define COPY_LIMIT (64LL * 1024 * 1024)
 
-/* strictly below the store; the store folder itself stays protected */
-static BOOLEAN InStore(PCUNICODE_STRING name)
+#ifndef OBJ_DONT_REPARSE
+#define OBJ_DONT_REPARSE 0x00001000L
+#endif
+
+/* "\xxxxxxxx": each application has its own folder in the store */
+#define APP_CHARS 9
+
+static void AppFolder(WCHAR *out, ULONG app)
 {
-    WCHAR buf[GSW_MAX_PATH];
-    UNICODE_STRING root;
+    static const WCHAR hex[] = L"0123456789abcdef";
+    int i;
+    out[0] = L'\\';
+    for (i = 0; i < 8; i++) out[1 + i] = hex[(app >> (28 - 4 * i)) & 15];
+}
+
+/* TRUE if name is the store or inside it, with the class that applies to this application.
+   Nothing there is open to it except its own copies, judged by the rules for the original. */
+static BOOLEAN StoreClass(PCUNICODE_STRING name, PCUNICODE_STRING volume, ULONG app, GSW_CLASS *cls)
+{
+    WCHAR buf[GSW_MAX_PATH], own[APP_CHARS];
+    UNICODE_STRING root, folder, mine, original;
+    USHORT skip, rest;
+    ULONG len;
+
     RtlInitEmptyUnicodeString(&root, buf, sizeof(buf));
-    return PolicyRedirectRoot(&root) && name->Length > root.Length &&
-           name->Buffer[root.Length / sizeof(WCHAR)] == L'\\' &&
-           RtlPrefixUnicodeString(&root, name, TRUE);
+    if (!PolicyRedirectRoot(&root) || !RtlPrefixUnicodeString(&root, name, TRUE)) return FALSE;
+    if (name->Length == root.Length) { *cls = GSW_CLASS_READONLY; return TRUE; }
+    if (name->Buffer[root.Length / sizeof(WCHAR)] != L'\\') return FALSE;
+
+    *cls = GSW_CLASS_SECRET;
+    skip = root.Length + sizeof(own);
+    if (name->Length < skip) return TRUE;
+    AppFolder(own, app);
+    folder.Buffer = name->Buffer + root.Length / sizeof(WCHAR);
+    folder.Length = folder.MaximumLength = sizeof(own);
+    mine.Buffer = own;
+    mine.Length = mine.MaximumLength = sizeof(own);
+    if (!RtlEqualUnicodeString(&folder, &mine, TRUE)) return TRUE;
+    if (name->Length == skip) { *cls = GSW_CLASS_READONLY; return TRUE; }
+    if (name->Buffer[skip / sizeof(WCHAR)] != L'\\') return TRUE;
+
+    rest = name->Length - skip;
+    len = (ULONG)volume->Length + rest;
+    if (!volume->Length || len > 0xFFFE) return TRUE;
+    original.Buffer = ExAllocatePool2(POOL_FLAG_PAGED, len, GSW_TAG);
+    if (!original.Buffer) return TRUE;
+    original.Length = 0;
+    original.MaximumLength = (USHORT)len;
+    RtlCopyUnicodeString(&original, volume);
+    RtlCopyMemory(original.Buffer + volume->Length / sizeof(WCHAR), name->Buffer + skip / sizeof(WCHAR), rest);
+    original.Length = (USHORT)len;
+    {
+        GSW_CLASS c = PolicyClass(GSW_KIND_FILE, &original, app);
+        if (c == GSW_CLASS_REDIRECT || (c == GSW_CLASS_DEFAULT && PolicyRedirectAll()))
+            *cls = GSW_CLASS_WRITABLE;
+    }
+    ExFreePoolWithTag(original.Buffer, GSW_TAG);
+    return TRUE;
 }
 
 typedef struct { HANDLE Handle; PFILE_OBJECT Object; } OPENED;
@@ -35,7 +84,7 @@ static NTSTATUS OpenAs(PCFLT_RELATED_OBJECTS objs, PUNICODE_STRING path, ACCESS_
     out->Handle = NULL;
     out->Object = NULL;
     InitializeObjectAttributes(&oa, path,
-        OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_FORCE_ACCESS_CHECK, NULL, NULL);
+        OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_FORCE_ACCESS_CHECK | OBJ_DONT_REPARSE, NULL, NULL);
     status = FltCreateFileEx(gFilter, objs->Instance, &out->Handle, &out->Object, access | SYNCHRONIZE,
         &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, share, disposition,
         options | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0, IO_FORCE_ACCESS_CHECK);
@@ -96,22 +145,51 @@ static NTSTATUS CopyContents(PCFLT_RELATED_OBJECTS objs, PFILE_OBJECT from, PFIL
     return status;
 }
 
-/* Make the private copy of an existing file, if there is not one already. */
+static volatile LONG gCopySerial;
+
+/* Make the private copy of an existing file, if there is not one already. It is written
+   under a temporary name, so a half-written copy is never used. */
 static NTSTATUS MakeCopy(PCFLT_RELATED_OBJECTS objs, PFILE_OBJECT original, PUNICODE_STRING copy)
 {
     OPENED out;
-    ULONG_PTR how = 0;
-    NTSTATUS status = OpenAs(objs, copy, FILE_WRITE_DATA | DELETE, 0, FILE_CREATE,
-                             FILE_NON_DIRECTORY_FILE, &out, &how);
-    if (status == STATUS_OBJECT_NAME_COLLISION) return STATUS_SUCCESS;
+    UNICODE_STRING temp;
+    FILE_DISPOSITION_INFORMATION gone = { TRUE };
+    PFILE_RENAME_INFORMATION rename;
+    ULONG bytes = (ULONG)copy->Length + 32 * sizeof(WCHAR), size;
+    USHORT n = copy->Length / sizeof(WCHAR), leaf;
+    NTSTATUS status;
+
+    if (bytes > 0xFFFE) return STATUS_NAME_TOO_LONG;
+    temp.Buffer = ExAllocatePool2(POOL_FLAG_PAGED, bytes, GSW_TAG);
+    if (!temp.Buffer) return STATUS_INSUFFICIENT_RESOURCES;
+    temp.Length = 0;
+    temp.MaximumLength = (USHORT)bytes;
+    status = RtlUnicodeStringPrintf(&temp, L"%wZ.%08x.gswtmp", copy, InterlockedIncrement(&gCopySerial));
+    if (NT_SUCCESS(status))
+        status = OpenAs(objs, &temp, FILE_WRITE_DATA | DELETE, 0, FILE_OVERWRITE_IF,
+                        FILE_NON_DIRECTORY_FILE, &out, NULL);
+    ExFreePoolWithTag(temp.Buffer, GSW_TAG);
     if (!NT_SUCCESS(status)) return status;
+
     status = CopyContents(objs, original, out.Object);
     if (NT_SUCCESS(status)) {
         Label(out.Object);
-    } else {
-        /* never leave a partial copy behind */
-        FILE_DISPOSITION_INFORMATION gone = { TRUE };
+        for (leaf = n; leaf && copy->Buffer[leaf - 1] != L'\\'; leaf--) ;
+        size = sizeof(*rename) + (n - leaf) * sizeof(WCHAR) + 16 * sizeof(WCHAR);
+        rename = ExAllocatePool2(POOL_FLAG_PAGED, size, GSW_TAG);
+        if (!rename) {
+            status = STATUS_INSUFFICIENT_RESOURCES;
+        } else {
+            /* a bare name renames within the same folder; never replaces */
+            rename->FileNameLength = (n - leaf) * sizeof(WCHAR);
+            RtlCopyMemory(rename->FileName, copy->Buffer + leaf, rename->FileNameLength);
+            status = FltSetInformationFile(objs->Instance, out.Object, rename, size, FileRenameInformation);
+            ExFreePoolWithTag(rename, GSW_TAG);
+        }
+    }
+    if (!NT_SUCCESS(status)) {
         (void)FltSetInformationFile(objs->Instance, out.Object, &gone, sizeof(gone), FileDispositionInformation);
+        if (status == STATUS_OBJECT_NAME_COLLISION) status = STATUS_SUCCESS; /* someone else made it */
     }
     CloseOpened(&out);
     return status;
@@ -133,13 +211,14 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
     static const ACCESS_MASK changes = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA |
         FILE_WRITE_ATTRIBUTES | DELETE | GENERIC_WRITE | GENERIC_ALL;
     PFLT_FILE_NAME_INFORMATION info = NULL;
-    UNICODE_STRING root, shadow = { 0 }, name, relative, parent;
+    UNICODE_STRING root, shadow = { 0 }, name, relative, parent, folder;
     WCHAR rootBuf[GSW_MAX_PATH];
     OPENED opened = { 0 };
     BOOLEAN handled = FALSE, mayCreate, mayModify;
     GSW_CLASS cls;
     NTSTATUS status;
-    ULONG len;
+    ULONG len, app;
+    WCHAR own[APP_CHARS];
 
     /* the access checks below are only meaningful on the caller's own thread */
     if (FltGetRequestorProcessId(data) != HandleToULong(PsGetCurrentProcessId()) ||
@@ -150,11 +229,13 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
     if (!NT_SUCCESS(FltGetFileNameInformation(data,
             FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info)))
         return FALSE;
-    if (!NT_SUCCESS(FltParseFileNameInformation(info)) || info->Stream.Length || InStore(&info->Name))
+    if (!NT_SUCCESS(FltParseFileNameInformation(info)) || info->Stream.Length ||
+        StoreClass(&info->Name, &info->Volume, 0, &cls))
         goto done;
 
     name = info->Name;
-    cls = PolicyClass(GSW_KIND_FILE, &name, ProcApp(PsGetCurrentProcessId()));
+    app = ProcApp(PsGetCurrentProcessId());
+    cls = PolicyClass(GSW_KIND_FILE, &name, app);
     if (cls != GSW_CLASS_REDIRECT && !(cls == GSW_CLASS_DEFAULT && PolicyRedirectAll()))
         goto done;
     /* the store has to be on the same volume as the file */
@@ -166,12 +247,16 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
 
     relative.Buffer = name.Buffer + info->Volume.Length / sizeof(WCHAR);
     relative.Length = relative.MaximumLength = name.Length - info->Volume.Length;
-    len = (ULONG)root.Length + relative.Length;
+    len = (ULONG)root.Length + sizeof(own) + relative.Length;
     if (len > 0xFFFE) goto done;
     shadow.Buffer = ExAllocatePool2(POOL_FLAG_PAGED, len, GSW_TAG);
     if (!shadow.Buffer) goto done;
     shadow.MaximumLength = (USHORT)len;
     RtlCopyUnicodeString(&shadow, &root);
+    AppFolder(own, app);
+    folder.Buffer = own;
+    folder.Length = folder.MaximumLength = sizeof(own);
+    RtlAppendUnicodeStringToString(&shadow, &folder);
     RtlAppendUnicodeStringToString(&shadow, &relative);
 
     /* a private copy that already exists is what the program sees from now on */

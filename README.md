@@ -37,7 +37,9 @@ Rules are not saved across reboots; run `apply` again after loading.
 - Policy editor: per-application start mode, network and Allow / Read only / Deny / Redirect rules.
 - File redirection (off by default): changes go to private copies under %LOCALAPPDATA%\GswRedirect.
   Limits: copies do not appear in the original folder's listings; renaming a new file over an
-  original is blocked; deleting a copy brings the original back; system drive only; 64 MB per file.
+  original is blocked; isolated programs cannot create junctions or symbolic links;
+  each application sees only its own copies; the store is in the profile of the user who
+  applied the policy; deleting a copy brings the original back; system drive only; 64 MB per file.
 
 ## Not yet equal to GeSWall
 - Keyboard logging and screen capture are not blocked.

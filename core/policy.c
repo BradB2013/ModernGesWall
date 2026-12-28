@@ -52,8 +52,10 @@ GSW_CLASS GswClassify(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
                       const GSW_WCHAR *path, unsigned int length, unsigned int app)
 {
     const GSW_RULE *r = app ? Best(rules, count, kind, path, length, app) : 0;
-    if (!r)
-        r = Best(rules, count, kind, path, length, 0);
+    const GSW_RULE *g = Best(rules, count, kind, path, length, 0);
+    /* a broad application rule must not open up a more specific "deny" for everyone */
+    if (!r || (g && g->Class == GSW_CLASS_SECRET && r->Length < g->Length))
+        r = g;
     return r ? (GSW_CLASS)r->Class : GSW_CLASS_DEFAULT;
 }
 

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
+#include <wctype.h>
 #include "../shared/protocol.h"
 
 static HANDLE gPort;
@@ -58,6 +59,15 @@ static int RegPath(const wchar_t *p, wchar_t *out, size_t cap)
 }
 
 /* rule path in kernel form, or 0 */
+/* FNV-1a of the lower-cased path: stays the same when the policy is edited */
+static unsigned int AppId(const wchar_t *path, size_t len)
+{
+    unsigned int h = 2166136261u;
+    size_t i;
+    for (i = 0; i < len; i++) h = (h ^ towlower(path[i])) * 16777619u;
+    return h ? h : 1;
+}
+
 static size_t KernelPath(unsigned int kind, const wchar_t *arg, wchar_t *nt, size_t cap)
 {
     wchar_t full[1024];
@@ -153,8 +163,9 @@ static void Apply(const wchar_t *file)
             else if (!wcscmp(arg, L"never")) cls = GSW_CLASS_NEVER;
             else if (!wcscmp(arg, L"normal")) cls = GSW_CLASS_DEFAULT;
             else goto bad;
-            app = ++apps;
+            apps++;
             len = KernelPath(GSW_KIND_PROGRAM, path, nt, 1024);
+            app = AppId(nt, len);
             program = AddRule(msg, GSW_KIND_PROGRAM, cls, app, nt, len);
             if (!program) goto bad;
         } else if (!wcscmp(verb, L"end")) {
