@@ -42,6 +42,9 @@ Rules are not saved across reboots; run `apply` again after loading.
   only its own copies; the store is in the profile of the user who applied the policy;
   deleting a copy brings the original back; system drive only; 64 MB per file. New
   folders cannot be created in redirected places.
+- With redirection on, values set or deleted in the user's own HKCU also go to private
+  copies, under HKCU\Software\GswRedirect. New, deleted and renamed keys are still
+  refused, as are changes outside HKCU. Delete that key to discard the private values.
 
 On a desktop with administrator rights (UAC off or the built-in Administrator), Run
 isolated removes those rights from the program it starts. Programs that start isolated
@@ -88,7 +91,7 @@ Command Prompt, shows what such a program sees.
 **Devices**: isolated programs have no administrator rights, so Windows itself refuses raw disk and
 driver access; writes to USB drives follow the file rules. Camera and microphone are not covered.
 
-Not yet matching classic GeSWall: registry redirection,
+Not yet matching classic GeSWall: redirection of new registry keys,
 rules for other named system objects, screen capture protection.
 
 **Trust Microsoft-signed downloads** (off by default): the tray verifies downloaded .exe files and
@@ -106,7 +109,7 @@ without the clipboard and window locks (`ui allow` in its application entry).
 - Brokered escapes: COM servers, services, Task Scheduler, WMI, named pipes, ALPC.
 - Scripts and documents that carry the label (only executables are isolated by it).
 - DLLs loaded from labeled files into trusted processes.
-- Registry redirection, inbound network rules.
+- Redirection of new registry keys, inbound network rules.
 - Policy database, management console.
 - Elevated programs cannot be isolated; they are refused.
 - Labels are usually lost when a file is copied.

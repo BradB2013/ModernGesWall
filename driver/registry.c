@@ -59,6 +59,29 @@ static BOOLEAN KeyExists(PUNICODE_STRING path)
     return TRUE;
 }
 
+#include "regredirect.h"
+
+/* set or delete value: allowed, redirected to the private copy, or refused */
+static NTSTATUS CheckValue(PVOID object, PUNICODE_STRING value, ULONG type, PVOID data, ULONG size,
+                           BOOLEAN remove)
+{
+    PCWSTR operation = remove ? L"delete value" : L"set value";
+    PCUNICODE_STRING name = NULL;
+    NTSTATUS status;
+    if (!object || !NT_SUCCESS(CmCallbackGetKeyObjectIDEx(&gCookie, object, NULL, &name, 0))) {
+        LogKey(NULL, operation);
+        return STATUS_ACCESS_DENIED;
+    }
+    if (GswAllowed(PolicyClass(GSW_KIND_REG, name, ProcApp(PsGetCurrentProcessId())), TRUE)) {
+        status = STATUS_SUCCESS;
+    } else {
+        status = RedirectValue(object, name, value, type, data, size, remove);
+        if (status == STATUS_ACCESS_DENIED) LogKey(name, operation);
+    }
+    CmCallbackReleaseKeyObjectIDEx(name);
+    return status;
+}
+
 /* rename: the old location must not shield rules, and the new name must be writable */
 static NTSTATUS CheckRename(PREG_RENAME_KEY_INFORMATION info)
 {
@@ -148,12 +171,23 @@ static NTSTATUS OnRegistry(PVOID context, PVOID argument1, PVOID argument2)
         return CheckOpen(argument2, TRUE);
     case RegNtPreOpenKeyEx:
         return CheckOpen(argument2, FALSE);
-    case RegNtPreSetValueKey:
-        return CheckObject(((PREG_SET_VALUE_KEY_INFORMATION)argument2)->Object, L"set value");
+    case RegNtPreSetValueKey: {
+        PREG_SET_VALUE_KEY_INFORMATION set = argument2;
+        return CheckValue(set->Object, set->ValueName, set->Type, set->Data, set->DataSize, FALSE);
+    }
     case RegNtPreDeleteKey:
         return CheckObject(((PREG_DELETE_KEY_INFORMATION)argument2)->Object, L"delete key");
-    case RegNtPreDeleteValueKey:
-        return CheckObject(((PREG_DELETE_VALUE_KEY_INFORMATION)argument2)->Object, L"delete value");
+    case RegNtPreDeleteValueKey: {
+        PREG_DELETE_VALUE_KEY_INFORMATION gone = argument2;
+        return CheckValue(gone->Object, gone->ValueName, 0, NULL, 0, TRUE);
+    }
+    case RegNtPreQueryValueKey:
+        return OnQueryValue(argument2);
+    case RegNtPreEnumerateValueKey:
+        return OnEnumerateValue(argument2);
+    case RegNtPostQueryKey:
+        OnQueriedKey(argument2);
+        return STATUS_SUCCESS;
     case RegNtPreRenameKey:
         return CheckRename(argument2);
     case RegNtPreSetInformationKey:
