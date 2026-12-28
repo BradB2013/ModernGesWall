@@ -61,7 +61,11 @@ static BOOLEAN Check(PFLT_CALLBACK_DATA data, BOOLEAN wantsWrite, BOOLEAN wantsR
     GSW_CLASS cls;
     NTSTATUS status = FltGetFileNameInformation(data,
         FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info);
-    if (!NT_SUCCESS(status)) return FALSE; /* fail closed */
+    if (!NT_SUCCESS(status)) { /* fail closed */
+        LogDeny(GSW_DENY_FILE, ULongToHandle(FltGetRequestorProcessId(data)),
+                &data->Iopb->TargetFileObject->FileName);
+        return FALSE;
+    }
     cls = ClassFor(data, info);
     ok = TRUE;
     if (wantsWrite) ok = (BOOLEAN)GswAllowed(cls, 1);
@@ -221,6 +225,8 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
     wantsWrite = (access & WRITE_ACCESS_BITS) != 0 || disposition != FILE_OPEN ||
                  (options & FILE_DELETE_ON_CLOSE) != 0;
     wantsRead = (access & READ_ACCESS_BITS) != 0;
+    if (gDiag & GSW_DIAG_FILES)
+        return wantsWrite ? FLT_PREOP_SUCCESS_WITH_CALLBACK : FLT_PREOP_SUCCESS_NO_CALLBACK;
     /* complete-if-oplocked would deadlock the copying and labeling below */
     if (wantsWrite && (options & FILE_COMPLETE_IF_OPLOCKED)) {
         LogDeny(GSW_DENY_FILE, ULongToHandle(FltGetRequestorProcessId(data)),
@@ -308,7 +314,7 @@ static FLT_POSTOP_CALLBACK_STATUS PostCreate(PFLT_CALLBACK_DATA data, PCFLT_RELA
         return FLT_POSTOP_FINISHED_PROCESSING;
     }
     if (NT_SUCCESS(FltIsDirectory(objs->FileObject, objs->Instance, &isDir)) && !isDir)
-        Label(objs->FileObject);
+        if (!(gDiag & GSW_DIAG_LABELS)) Label(objs->FileObject);
     return FLT_POSTOP_FINISHED_PROCESSING;
 }
 
@@ -321,7 +327,7 @@ static FLT_PREOP_CALLBACK_STATUS PreSetInfo(PFLT_CALLBACK_DATA data, PCFLT_RELAT
     NTSTATUS status;
     UNREFERENCED_PARAMETER(ctx);
 
-    if (!FromIsolated(data) || cls == FilePositionInformation)
+    if (!FromIsolated(data) || cls == FilePositionInformation || (gDiag & GSW_DIAG_FILES))
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     if (!Check(data, TRUE, FALSE)) {
         data->IoStatus.Status = STATUS_ACCESS_DENIED;
@@ -368,7 +374,7 @@ static FLT_PREOP_CALLBACK_STATUS PreFsControl(PFLT_CALLBACK_DATA data, PCFLT_REL
     ULONG code = data->Iopb->Parameters.FileSystemControl.Common.FsControlCode;
     UNREFERENCED_PARAMETER(objs);
     UNREFERENCED_PARAMETER(ctx);
-    if ((code != FSCTL_SET_REPARSE_POINT && code != FSCTL_SET_REPARSE_POINT_EX) || !FromIsolated(data))
+    if ((code != FSCTL_SET_REPARSE_POINT && code != FSCTL_SET_REPARSE_POINT_EX) || !FromIsolated(data) || (gDiag & GSW_DIAG_FILES))
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     return Deny(data, NULL);
 }

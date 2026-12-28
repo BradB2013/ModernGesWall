@@ -172,7 +172,7 @@ static OB_PREOP_CALLBACK_STATUS PreHandle(PVOID context, POB_PRE_OPERATION_INFOR
     ACCESS_MASK deny, *access;
     UNREFERENCED_PARAMETER(context);
 
-    if (op->KernelHandle || !ProcIsIsolated(PsGetCurrentProcessId()))
+    if (op->KernelHandle || (gDiag & GSW_DIAG_HANDLES) || !ProcIsIsolated(PsGetCurrentProcessId()))
         return OB_PREOP_SUCCESS;
 
     if (op->ObjectType == *PsProcessType) {

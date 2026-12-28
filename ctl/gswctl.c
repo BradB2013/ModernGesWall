@@ -491,6 +491,25 @@ static void TokenTest(int n)
     wprintf(L"Edge started, method %d, NOT ISOLATED, pid %lu\n", n, pi.dwProcessId);
 }
 
+static void Diag(int argc, wchar_t **argv)
+{
+    static const wchar_t *names[] = { L"files", L"registry", L"network", L"handles", L"labels" };
+    GSW_DIAG_MSG m = { { GSW_CMD_DIAG }, 0 };
+    int i, n;
+    for (i = 0; i < argc; i++) {
+        if (!wcscmp(argv[i], L"all")) m.Off = 31;
+        else if (wcscmp(argv[i], L"off")) {
+            for (n = 0; n < 5 && wcscmp(argv[i], names[n]); n++) ;
+            if (n == 5) Die(L"choose files, registry, network, handles, labels, all or off; reading that", 87);
+            m.Off |= 1u << n;
+        }
+    }
+    Send(&m, sizeof(m), NULL, 0);
+    if (!m.Off) wprintf(L"Full isolation is back on.\n");
+    for (n = 0; n < 5; n++)
+        if (m.Off & (1u << n)) wprintf(L"TEST MODE: %ls protection is OFF\n", names[n]);
+}
+
 static void Log(void)
 {
     static const wchar_t *kinds[] = { L"?", L"file", L"registry", L"network", L"process" };
@@ -577,6 +596,7 @@ int wmain(int argc, wchar_t **argv)
     else if (!wcscmp(argv[1], L"test-run") && argc >= 3) Run(argc - 2, argv + 2, FALSE);
     else if (!wcscmp(argv[1], L"isolate") && argc == 3) Isolate(wcstoul(argv[2], NULL, 10));
     else if (!wcscmp(argv[1], L"log") && argc == 2) Log();
+    else if (!wcscmp(argv[1], L"diag") && argc >= 3) Diag(argc - 2, argv + 2);
     else if (!wcscmp(argv[1], L"trust-microsoft") && argc == 3) return TrustMicrosoft(argv[2]);
     else goto usage;
     CloseHandle(gPort);

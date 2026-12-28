@@ -6,6 +6,7 @@ volatile LONG gNetMode = GSW_NET_INTERNET;
 volatile LONG gLevel = GSW_LEVEL_ALL;
 volatile LONG gTrustMicrosoft = 0;
 volatile LONG gOrigins = 0;
+volatile LONG gDiag = 0;
 
 typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; ULONG App; ULONG Net; BOOLEAN Spawned; BOOLEAN Guarded; } PROC;
 #define BUCKETS 256
@@ -349,6 +350,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     InterlockedExchange(&gLevel, (LONG)msg->Level);
     InterlockedExchange(&gTrustMicrosoft, msg->TrustMicrosoft != 0);
     InterlockedExchange(&gOrigins, msg->Origins != 0);
+    InterlockedExchange(&gDiag, 0);
     ProcRefreshNet(ids, nets, apps);
     if (old) ExFreePoolWithTag(old, GSW_TAG);
     return STATUS_SUCCESS;
@@ -392,6 +394,12 @@ static NTSTATUS OnMessage(PVOID cookie, PVOID in, ULONG inLen, PVOID out, ULONG 
                 status = ProcessIsElevated(process) ? STATUS_NOT_SUPPORTED : ProcSet(pid, TRUE);
                 ObDereferenceObject(process);
             }
+        }
+        break;
+    case GSW_CMD_DIAG:
+        if (inLen >= sizeof(GSW_DIAG_MSG)) {
+            InterlockedExchange(&gDiag, (LONG)((GSW_DIAG_MSG *)copy)->Off);
+            status = STATUS_SUCCESS;
         }
         break;
     case GSW_CMD_SET_LABEL:

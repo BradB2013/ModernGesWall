@@ -118,7 +118,8 @@ static NTSTATUS OnRegistry(PVOID context, PVOID argument1, PVOID argument2)
     REG_NOTIFY_CLASS cls = (REG_NOTIFY_CLASS)(ULONG_PTR)argument1;
     UNREFERENCED_PARAMETER(context);
 
-    if (!argument2 || ExGetPreviousMode() == KernelMode || !ProcIsIsolated(PsGetCurrentProcessId()))
+    if (!argument2 || ExGetPreviousMode() == KernelMode || (gDiag & GSW_DIAG_REGISTRY) ||
+        !ProcIsIsolated(PsGetCurrentProcessId()))
         return STATUS_SUCCESS;
 
     switch (cls) {
