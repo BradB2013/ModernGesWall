@@ -6,6 +6,7 @@ volatile LONG gNetMode = GSW_NET_INTERNET;
 volatile LONG gLevel = GSW_LEVEL_ALL;
 volatile LONG gTrustMicrosoft = 0;
 volatile LONG gPublishers = 0;
+volatile LONG gKeys = 1;
 volatile LONG gOrigins = 0;
 volatile LONG gDiag = 0;
 
@@ -373,6 +374,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     InterlockedExchange(&gLevel, (LONG)msg->Level);
     InterlockedExchange(&gTrustMicrosoft, msg->TrustMicrosoft != 0);
     InterlockedExchange(&gPublishers, msg->Publishers != 0);
+    InterlockedExchange(&gKeys, msg->Keys != 0);
     InterlockedExchange(&gOrigins, msg->Origins != 0);
     InterlockedExchange(&gDiag, 0);
     ProcRefreshNet(ids, nets, apps);

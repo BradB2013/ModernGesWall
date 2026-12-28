@@ -42,6 +42,7 @@ func managed() policy.Managed {
 	m.Redirect, m.TrustMicrosoft = number("Redirect"), number("TrustMicrosoft")
 	m.Origins, m.Popups = number("UntrustedOrigins"), number("ShowPopups")
 	m.Clipboard, m.Windows = number("BlockClipboard"), number("BlockWindows")
+	m.Keys = number("BlockKeyboard")
 	if rules, ok := openManaged(managedKey + `\Rules`); ok {
 		defer syscall.RegCloseKey(rules)
 		for i := uintptr(0); i < 1000; i++ {
@@ -79,7 +80,7 @@ func managedState() string {
 		return int64(*v)
 	}
 	return fmt.Sprint(value(m.Level), value(m.Net), value(m.Redirect), value(m.TrustMicrosoft), value(m.Origins),
-		value(m.Clipboard), value(m.Windows), value(m.Popups), m.Rules)
+		value(m.Clipboard), value(m.Windows), value(m.Popups), value(m.Keys), m.Rules)
 }
 
 // watchManaged loads the policy again when Group Policy changes. Called on each timer tick.

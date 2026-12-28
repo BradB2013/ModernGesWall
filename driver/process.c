@@ -52,7 +52,11 @@
     THREAD_DIRECT_IMPERSONATION | WRITE_DAC | WRITE_OWNER | DELETE)
 
 static BOOLEAN gNotify;
-static PVOID gObHandle;
+static PVOID gObHandle, gDesktopHandle;
+
+/* desktop rights that let a program watch or replay what is typed into other programs
+   (hook control, journal record, journal playback) */
+#define DESKTOP_DENY (0x0008 | 0x0010 | 0x0020)
 static LONGLONG gLoadTime;
 
 NTKERNELAPI LONGLONG PsGetProcessCreateTimeQuadPart(PEPROCESS Process);
@@ -228,6 +232,20 @@ decided:
     }
 }
 
+/* Isolated programs get their desktop without the keyboard-watching rights. SetWindowsHookEx
+   and reading other programs' key state both need them. */
+static OB_PREOP_CALLBACK_STATUS PreDesktop(PVOID context, POB_PRE_OPERATION_INFORMATION op)
+{
+    UNREFERENCED_PARAMETER(context);
+    if (op->KernelHandle || !gKeys || (gDiag & GSW_DIAG_HANDLES) || !ProcIsIsolated(PsGetCurrentProcessId()))
+        return OB_PREOP_SUCCESS;
+    if (op->Operation == OB_OPERATION_HANDLE_CREATE)
+        op->Parameters->CreateHandleInformation.DesiredAccess &= ~DESKTOP_DENY;
+    else
+        op->Parameters->DuplicateHandleInformation.DesiredAccess &= ~DESKTOP_DENY;
+    return OB_PREOP_SUCCESS;
+}
+
 static OB_PREOP_CALLBACK_STATUS PreHandle(PVOID context, POB_PRE_OPERATION_INFORMATION op)
 {
     PEPROCESS target;
@@ -283,11 +301,21 @@ NTSTATUS ProcessRegister(void)
     reg.OperationRegistrationCount = 2;
     RtlInitUnicodeString(&reg.Altitude, L"370099.1");
     reg.OperationRegistration = ops;
-    return ObRegisterCallbacks(&reg, &gObHandle);
+    status = ObRegisterCallbacks(&reg, &gObHandle);
+    if (!NT_SUCCESS(status)) return status;
+
+    /* registered on its own: if Windows refuses it, the rest of the protection still loads */
+    ops[0].ObjectType = ExDesktopObjectType;
+    ops[0].PreOperation = PreDesktop;
+    reg.OperationRegistrationCount = 1;
+    RtlInitUnicodeString(&reg.Altitude, L"370099.2");
+    if (!NT_SUCCESS(ObRegisterCallbacks(&reg, &gDesktopHandle))) gDesktopHandle = NULL;
+    return STATUS_SUCCESS;
 }
 
 void ProcessUnregister(void)
 {
+    if (gDesktopHandle) { ObUnRegisterCallbacks(gDesktopHandle); gDesktopHandle = NULL; }
     if (gObHandle) { ObUnRegisterCallbacks(gObHandle); gObHandle = NULL; }
     if (gNotify) { PsSetCreateProcessNotifyRoutineEx(OnProcess, TRUE); gNotify = FALSE; }
 }

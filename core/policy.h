@@ -16,7 +16,8 @@ typedef unsigned short GSW_WCHAR;
 #define GSW_PROGRAM_BROWSER 0x100u
 
 typedef enum { GSW_KIND_FILE = 1, GSW_KIND_REG = 2, GSW_KIND_PROGRAM = 3,
-    GSW_KIND_HASH = 4 /* Path: SHA-256 in hex; App: file size in bytes */ } GSW_KIND;
+    GSW_KIND_HASH = 4, /* Path: SHA-256 in hex; App: file size in bytes */
+    GSW_KIND_PIPE = 5  /* named pipe; only "secret" rules mean anything */ } GSW_KIND;
 typedef enum {
     GSW_CLASS_DEFAULT = 0,  /* isolated: read yes, write no  */
     GSW_CLASS_WRITABLE = 1, /* isolated: read and write      */

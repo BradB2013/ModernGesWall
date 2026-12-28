@@ -63,6 +63,12 @@
       <enabledValue><decimal value="1"/></enabledValue>
       <disabledValue><decimal value="0"/></disabledValue>
     </policy>
+    <policy name="BlockKeyboard" class="Machine" displayName="$(string.BlockKeyboard)" explainText="$(string.BlockKeyboard_Help)" key="SOFTWARE\Policies\GSW" valueName="BlockKeyboard">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
     <policy name="Rules" class="Machine" displayName="$(string.Rules)" explainText="$(string.Rules_Help)" key="SOFTWARE\Policies\GSW" presentation="$(presentation.Rules)">
       <parentCategory ref="GSW"/>
       <supportedOn ref="Supported"/>

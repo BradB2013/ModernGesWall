@@ -211,7 +211,7 @@ var (
 	settings                                                 *dialog
 	levelButtons, netButtons                                 []uintptr
 	clipBox, winBox, redirectBox, msBox, originBox, popupBox uintptr
-	askBox, managedNote                                      uintptr
+	askBox, keyBox, managedNote                              uintptr
 	advancedControls                                         []uintptr
 	levelValues                                              = []string{"manual", "listed", "all"}
 	netValues                                                = []string{"all", "internet", "none"}
@@ -239,6 +239,7 @@ func settingsClick(id uintptr) {
 		keep(&p.TrustMicrosoft, msBox, m.TrustMicrosoft, false)
 		keep(&p.Origins, originBox, m.Origins, false)
 		keep(&p.Quiet, popupBox, m.Popups, true)
+		keep(&p.KeysAllowed, keyBox, m.Keys, true)
 		p.NoAsk = !checked(askBox)
 		if savePolicy(p) {
 			win.Box("Settings saved.", win.IconInf)
@@ -286,8 +287,9 @@ func showSettings() {
 		redirectBox = advanced(d.add("BUTTON", "Redirect file changes to private copies (experimental)", 3, 16, 308, 600, 22, 32))
 		msBox = advanced(d.add("BUTTON", "Trust Microsoft-signed downloads (script tools and browsers stay isolated)", 3, 16, 334, 600, 22, 33))
 		originBox = advanced(d.add("BUTTON", "Treat internet downloads and USB or network programs as untrusted", 3, 16, 360, 600, 22, 34))
-		advanced(d.add("BUTTON", "Export policy...", 0, 16, 396, 150, 30, 5))
-		advanced(d.add("BUTTON", "Import policy...", 0, 176, 396, 150, 30, 6))
+		keyBox = advanced(d.add("BUTTON", "Stop isolated programs from watching the keyboard", 3, 16, 386, 600, 22, 37))
+		advanced(d.add("BUTTON", "Export policy...", 0, 16, 416, 150, 30, 5))
+		advanced(d.add("BUTTON", "Import policy...", 0, 176, 416, 150, 30, 6))
 		managedNote = d.add("STATIC", "", 0, 16, 450, 760, 20, 0)
 		d.add("BUTTON", "Save and apply", 0, 16, 500, 150, 30, 1)
 		d.add("BUTTON", "Undo changes", 0, 176, 500, 150, 30, 2)
@@ -303,6 +305,7 @@ func showSettings() {
 	check(originBox, p.Origins)
 	check(popupBox, !p.Quiet)
 	check(askBox, !p.NoAsk)
+	check(keyBox, !p.KeysAllowed)
 	locked := false
 	lock := func(set *uint32, controls ...uintptr) {
 		enable := uintptr(1)
@@ -321,6 +324,7 @@ func showSettings() {
 	lock(m.TrustMicrosoft, msBox)
 	lock(m.Origins, originBox)
 	lock(m.Popups, popupBox)
+	lock(m.Keys, keyBox)
 	note := ""
 	if locked {
 		note = "Greyed-out settings are managed by Group Policy."
@@ -351,10 +355,10 @@ var (
 	modeValues                                     = []string{"normal", "always", "never"}
 	appNetValues                                   = []string{"", "all", "internet", "none"}
 	permValues                                     = []string{"allow", "readonly", "deny", "redirect"}
-	kindValues                                     = []string{"file", "reg"}
+	kindValues                                     = []string{"file", "reg", "pipe"}
 	verbLabel                                      = map[string]string{
 		"writable": "Allow", "readonly": "Read only", "secret": "Deny", "redirect-path": "Redirect",
-		"reg-writable": "Allow", "reg-readonly": "Read only", "reg-secret": "Deny",
+		"reg-writable": "Allow", "reg-readonly": "Read only", "reg-secret": "Deny", "pipe-secret": "Deny",
 	}
 )
 
@@ -371,6 +375,8 @@ func refreshRules() {
 		kind := "File"
 		if strings.HasPrefix(r.Verb, "reg-") {
 			kind = "Registry"
+		} else if r.Verb == "pipe-secret" {
+			kind = "Named pipe"
 		}
 		listAdd(ruleList, verbLabel[r.Verb]+"  |  "+kind+"  |  "+r.Path)
 	}
@@ -419,13 +425,20 @@ func windowText(c uintptr) string {
 func addRule() {
 	path := strings.Trim(windowText(rulePath), `"`)
 	perm := chosen(permButtons, permValues, "deny")
-	reg := chosen(kindButtons, kindValues, "file") == "reg"
+	kind := chosen(kindButtons, kindValues, "file")
+	reg := kind == "reg"
 	if path == "" || strings.ContainsAny(path, "\r\n") {
 		win.Box("Enter a path first.", win.IconInf)
 		return
 	}
 	verb := map[string]string{"allow": "writable", "readonly": "readonly", "deny": "secret", "redirect": "redirect-path"}[perm]
-	if reg {
+	if kind == "pipe" {
+		if perm != "deny" || strings.HasPrefix(path, `\`) {
+			win.Box("Enter just the pipe's name and choose Deny. Pipes are open unless denied.", win.IconInf)
+			return
+		}
+		verb = "pipe-secret"
+	} else if reg {
 		upper := strings.ToUpper(path)
 		if !strings.HasPrefix(upper, `HKLM\`) && !strings.HasPrefix(upper, `HKCU\`) {
 			win.Box(`Registry paths start with HKLM\ or HKCU\`, win.IconInf)
@@ -512,7 +525,7 @@ func showEditor() {
 		ruleList = d.add("LISTBOX", "", listStyle, 262, 100, 508, 220, 0)
 		d.add("STATIC", "New rule", 0x20000, 262, 330, 200, 20, 0)
 		permButtons = radios(d, []string{"Allow", "Read only", "Deny", "Redirect"}, []uintptr{80, 110, 70, 100}, 262, 352, 40)
-		kindButtons = radios(d, []string{"File or folder", "Registry key"}, []uintptr{130, 130}, 262, 378, 44)
+		kindButtons = radios(d, []string{"File or folder", "Registry key", "Named pipe"}, []uintptr{130, 130, 120}, 262, 378, 44)
 		rulePath = d.add("EDIT", "", 0x00800000|0x80 /* border, scroll */ |0x20000, 262, 408, 508, 26, 0)
 		d.add("BUTTON", "Folder...", 0, 262, 442, 90, 28, 4)
 		d.add("BUTTON", "File...", 0, 358, 442, 80, 28, 5)

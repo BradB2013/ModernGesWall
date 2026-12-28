@@ -72,8 +72,18 @@ administrator desktops), a question offers to start it isolated. Arguments are n
 
 The main window shows everyday pages; "Show advanced" adds policy rules, trust rules and file lists.
 
-Not yet matching classic GeSWall: registry redirection, merged folder listings, rules for devices
-and system objects, icon overlays, keylogger protection.
+**Keyboard** (`keyboard block|allow`, default block): isolated programs get their desktop without
+hook and journal rights, which Windows requires for keyboard hooks and for reading other programs'
+key state. Raw input and screen capture are not covered. `gswctl key-watch`, run from an isolated
+Command Prompt, shows what such a program sees.
+
+**Named pipes** (`pipe-secret <name>`): isolated programs cannot connect to the named pipe.
+
+**Devices**: isolated programs have no administrator rights, so Windows itself refuses raw disk and
+driver access; writes to USB drives follow the file rules. Camera and microphone are not covered.
+
+Not yet matching classic GeSWall: registry redirection, merged folder listings, icon overlays,
+rules for other named system objects, screen capture protection.
 
 **Trust Microsoft-signed downloads** (off by default): the tray verifies downloaded .exe files and
 lets Microsoft-signed ones run unisolated. Script tools, browsers, and anything started isolated
@@ -83,7 +93,7 @@ stay isolated, and a trusted program that loads an untrusted library is isolated
 without the clipboard and window locks (`ui allow` in its application entry).
 
 ## Not yet equal to GeSWall
-- Keyboard logging and screen capture are not blocked.
+- Screen capture and raw keyboard input are not blocked.
 - Clipboard and window limits use job objects: they fail for processes already in another job
   (noted in history), may break programs that sandbox themselves, and reach automatically
   isolated programs up to a second late.

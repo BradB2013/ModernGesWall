@@ -47,7 +47,7 @@ NTSTATUS FilesRegister(PDRIVER_OBJECT driver);
 #define GSW_LABEL_MICROSOFT 2 /* since verified as signed by Microsoft */
 #define GSW_LABEL_BY_USER   3 /* marked untrusted by hand */
 #define GSW_LABEL_PUBLISHER 4 /* since verified as signed by a publisher the policy trusts */
-extern volatile LONG gTrustMicrosoft, gPublishers, gOrigins, gDiag;
+extern volatile LONG gTrustMicrosoft, gPublishers, gOrigins, gKeys, gDiag;
 /* TRUE if this label marks a download whose signature currently counts as trust */
 BOOLEAN LabelVerified(UCHAR label);
 /* TRUE if the file came from the internet, removable media or the network */

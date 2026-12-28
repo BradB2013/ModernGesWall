@@ -78,6 +78,12 @@ static size_t KernelPath(unsigned int kind, const wchar_t *arg, wchar_t *nt, siz
 {
     wchar_t full[1024];
     size_t len;
+    if (kind == GSW_KIND_PIPE) {
+        /* a pipe is named, not located */
+        if (!*arg || _snwprintf_s(nt, cap, _TRUNCATE, L"\\Device\\NamedPipe\\%ls", arg) < 0) return 0;
+        len = wcslen(nt);
+        return len <= GSW_MAX_PATH ? len : 0;
+    }
     if (!ExpandEnvironmentStrings(arg, full, 1024)) return 0;
     if (!(kind == GSW_KIND_REG ? RegPath(full, nt, cap) : FilePath(full, nt, cap))) return 0;
     len = wcslen(nt);
@@ -128,7 +134,7 @@ static BOOL PolicyLine(PARSE *s, wchar_t *line)
     static const struct { const wchar_t *verb; GSW_KIND kind; GSW_CLASS cls; } verbs[] = {
         { L"writable", GSW_KIND_FILE, GSW_CLASS_WRITABLE }, { L"readonly", GSW_KIND_FILE, GSW_CLASS_READONLY },
         { L"secret", GSW_KIND_FILE, GSW_CLASS_SECRET }, { L"redirect-path", GSW_KIND_FILE, GSW_CLASS_REDIRECT },
-        { L"isolate", GSW_KIND_PROGRAM, GSW_CLASS_ISOLATE },
+        { L"isolate", GSW_KIND_PROGRAM, GSW_CLASS_ISOLATE }, { L"pipe-secret", GSW_KIND_PIPE, GSW_CLASS_SECRET },
         { L"reg-writable", GSW_KIND_REG, GSW_CLASS_WRITABLE }, { L"reg-readonly", GSW_KIND_REG, GSW_CLASS_READONLY },
         { L"reg-secret", GSW_KIND_REG, GSW_CLASS_SECRET },
     };
@@ -155,6 +161,10 @@ static BOOL PolicyLine(PARSE *s, wchar_t *line)
         if (!wcscmp(arg, L"manual")) msg->Level = GSW_LEVEL_MANUAL;
         else if (!wcscmp(arg, L"listed")) msg->Level = GSW_LEVEL_LISTED;
         else if (!wcscmp(arg, L"all")) msg->Level = GSW_LEVEL_ALL;
+        else return FALSE;
+    } else if (!wcscmp(verb, L"keyboard")) {
+        if (!wcscmp(arg, L"block")) msg->Keys = 1;
+        else if (!wcscmp(arg, L"allow")) msg->Keys = 0;
         else return FALSE;
     } else if (!wcscmp(verb, L"untrusted-origins")) {
         if (!wcscmp(arg, L"on")) msg->Origins = 1;
@@ -254,6 +264,7 @@ static void ApplyManaged(PARSE *s)
     if (Managed(L"Level", &v) && v <= GSW_LEVEL_ALL) s->msg->Level = v;
     if (Managed(L"Network", &v) && v <= GSW_NET_NONE) s->msg->NetMode = v;
     if (Managed(L"Redirect", &v)) s->msg->Redirect = v != 0;
+    if (Managed(L"BlockKeyboard", &v)) s->msg->Keys = v != 0;
     if (Managed(L"TrustMicrosoft", &v)) s->msg->TrustMicrosoft = v != 0;
     if (Managed(L"UntrustedOrigins", &v)) s->msg->Origins = v != 0;
 }
@@ -272,6 +283,7 @@ static void Apply(const wchar_t *file)
     msg->Header.Command = GSW_CMD_SET_POLICY;
     msg->NetMode = GSW_NET_INTERNET;
     msg->Level = GSW_LEVEL_ALL;
+    msg->Keys = 1;
     s.msg = msg;
 
     while (fgetws(line, 1024, f)) {
@@ -602,6 +614,42 @@ static void Diag(int argc, wchar_t **argv)
         if (m.Off & (1u << n)) wprintf(L"TEST MODE: %ls protection is OFF\n", names[n]);
 }
 
+/* Diagnostic: what a keylogger started like this would see. Run it from an isolated Command
+   Prompt, then type in another program. */
+static unsigned int gHooked;
+
+static LRESULT CALLBACK CountKey(int code, WPARAM wparam, LPARAM lparam)
+{
+    if (code == HC_ACTION && wparam == WM_KEYDOWN) gHooked++;
+    return CallNextHookEx(NULL, code, wparam, lparam);
+}
+
+static void KeyWatch(void)
+{
+    HHOOK hook = SetWindowsHookEx(WH_KEYBOARD_LL, CountKey, GetModuleHandle(NULL), 0);
+    ULONGLONG end = GetTickCount64() + 15000;
+    unsigned int polled = 0;
+    BOOL down[256] = { 0 };
+    MSG m;
+    int key;
+    if (!hook) wprintf(L"Keyboard hook: refused (error %lu)\n", GetLastError());
+    wprintf(L"For 15 seconds, click into another program (such as Notepad) and type...\n");
+    while (GetTickCount64() < end) {
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+        while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
+        for (key = 'A'; key <= 'Z'; key++) {
+            BOOL now = (GetAsyncKeyState(key) & 0x8000) != 0;
+            if (now && !down[key]) polled++;
+            down[key] = now;
+        }
+    }
+    if (hook) {
+        wprintf(L"Keyboard hook: saw %u key presses\n", gHooked);
+        UnhookWindowsHookEx(hook);
+    }
+    wprintf(L"Key polling: saw %u letters\n", polled);
+}
+
 static void Log(void)
 {
     static const wchar_t *kinds[] = { L"?", L"file", L"registry", L"network", L"process" };
@@ -741,6 +789,7 @@ int wmain(int argc, wchar_t **argv)
     if (argc < 2) goto usage;
     if (!wcscmp(argv[1], L"token-test") && argc == 3) { TokenTest(_wtoi(argv[2])); return 0; }
     if (!wcscmp(argv[1], L"signer") && argc == 3) return PrintSigner(argv[2]);
+    if (!wcscmp(argv[1], L"key-watch")) { KeyWatch(); return 0; }
     hr = FilterConnectCommunicationPort(GSW_PORT_NAME, 0, NULL, 0, NULL, &gPort);
     if (FAILED(hr)) {
         fwprintf(stderr, L"Protection is not running. Choose Start protection. (0x%08lx)\n", (unsigned long)hr);

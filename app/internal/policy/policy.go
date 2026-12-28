@@ -29,6 +29,7 @@ type Policy struct {
 	Global                       []Rule
 	Apps                         []App
 	NoAsk                        bool // do not ask to start stopped programs isolated
+	KeysAllowed                  bool // isolated programs may watch the keyboard
 	Publishers                   []string
 	Hashes                       []Hash
 	Comments                     []string
@@ -42,7 +43,7 @@ func (p *Policy) Exempt(path string) bool {
 
 // RuleVerbs are the resource rule verbs, shared by all programs and by one program.
 var RuleVerbs = map[string]bool{"writable": true, "readonly": true, "secret": true, "redirect-path": true,
-	"reg-writable": true, "reg-readonly": true, "reg-secret": true}
+	"reg-writable": true, "reg-readonly": true, "reg-secret": true, "pipe-secret": true}
 
 func split(line string) (string, string) {
 	line = strings.TrimSpace(line)
@@ -107,6 +108,8 @@ func Parse(text string) *Policy {
 			p.Origins = arg == "on"
 		case verb == "popups":
 			p.Quiet = arg == "off"
+		case verb == "keyboard":
+			p.KeysAllowed = arg == "allow"
 		case verb == "ask":
 			p.NoAsk = arg == "off"
 		case verb == "trust-publisher" && arg != "":
@@ -169,8 +172,8 @@ func (p *Policy) AddPublisher(name string) {
 
 // Managed holds what Group Policy sets. A nil setting is left to the user.
 type Managed struct {
-	Level, Net, Redirect, TrustMicrosoft, Origins, Clipboard, Windows, Popups *uint32
-	Rules                                                                     []string
+	Level, Net, Redirect, TrustMicrosoft, Origins, Clipboard, Windows, Popups, Keys *uint32
+	Rules                                                                           []string
 }
 
 // Overlay returns the policy in force: p with Group Policy applied on top.
@@ -194,6 +197,7 @@ func (m Managed) Overlay(p *Policy) *Policy {
 	set(&out.Clipboard, m.Clipboard, true)
 	set(&out.Windows, m.Windows, true)
 	set(&out.Quiet, m.Popups, false)
+	set(&out.KeysAllowed, m.Keys, false)
 	// only single rules; settings and application blocks are not taken from the list
 	for _, line := range m.Rules {
 		switch verb, arg := split(line); {
@@ -223,7 +227,8 @@ func (p *Policy) String() string {
 		"clipboard "+word(p.Clipboard, "block", "allow"), "windows "+word(p.Windows, "block", "allow"),
 		"redirect "+word(p.Redirect, "on", "off"),
 		"trust-microsoft "+word(p.TrustMicrosoft, "on", "off"),
-		"untrusted-origins "+word(p.Origins, "on", "off"), "popups "+word(p.Quiet, "off", "on"), "ask "+word(p.NoAsk, "off", "on"))
+		"untrusted-origins "+word(p.Origins, "on", "off"), "popups "+word(p.Quiet, "off", "on"), "ask "+word(p.NoAsk, "off", "on"),
+		"keyboard "+word(p.KeysAllowed, "allow", "block"))
 	for _, name := range p.Publishers {
 		lines = append(lines, "trust-publisher "+name)
 	}

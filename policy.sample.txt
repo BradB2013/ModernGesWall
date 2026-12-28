@@ -31,3 +31,10 @@ secret    %USERPROFILE%\.ssh
 # end
 
 reg-writable HKCU\Software\GswSandbox
+
+# may isolated programs watch what you type into other programs: block | allow
+keyboard block
+
+# named pipes isolated programs may not connect to (SSH agent, Docker)
+pipe-secret openssh-ssh-agent
+pipe-secret docker_engine

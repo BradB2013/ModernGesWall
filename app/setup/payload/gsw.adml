@@ -26,6 +26,8 @@
       <string id="UntrustedOrigins_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
       <string id="ShowPopups">Show popup notifications</string>
       <string id="ShowPopups_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
+      <string id="BlockKeyboard">Stop isolated programs from watching the keyboard</string>
+      <string id="BlockKeyboard_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
       <string id="Rules">Additional rules</string>
       <string id="Rules_Help">One policy line per entry, for example: secret C:\Finance  or  reg-readonly HKLM\SOFTWARE\Contoso  or  trust-publisher Contoso Ltd. These are added to the user's own rules. A more specific user rule can still take precedence over a broader one here.</string>
       <string id="GSW">ModernGesWall</string>

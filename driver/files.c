@@ -207,6 +207,31 @@ static void OnUntrustedContent(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS ob
     data->IoStatus.Information = 0;
 }
 
+/* named pipes and mailslots are not files: file rules do not apply to them */
+static BOOLEAN IsPipe(PCFLT_RELATED_OBJECTS objs)
+{
+    PDEVICE_OBJECT device = objs->FileObject ? objs->FileObject->DeviceObject : NULL;
+    return device && (device->DeviceType == FILE_DEVICE_NAMED_PIPE || device->DeviceType == FILE_DEVICE_MAILSLOT);
+}
+
+/* Pipes are open to isolated programs unless a rule says otherwise. */
+static FLT_PREOP_CALLBACK_STATUS PrePipe(PFLT_CALLBACK_DATA data)
+{
+    PFLT_FILE_NAME_INFORMATION info;
+    HANDLE pid = ULongToHandle(FltGetRequestorProcessId(data));
+    BOOLEAN denied;
+    if (!FromIsolated(data) || (gDiag & GSW_DIAG_FILES) ||
+        !NT_SUCCESS(FltGetFileNameInformation(data, FLT_FILE_NAME_OPENED | FLT_FILE_NAME_QUERY_DEFAULT, &info)))
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    denied = PolicyClass(GSW_KIND_PIPE, &info->Name, ProcApp(pid)) == GSW_CLASS_SECRET;
+    if (denied) LogDeny(GSW_DENY_FILE, pid, &info->Name);
+    FltReleaseFileNameInformation(info);
+    if (!denied) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    data->IoStatus.Status = STATUS_ACCESS_DENIED;
+    data->IoStatus.Information = 0;
+    return FLT_PREOP_COMPLETE;
+}
+
 static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, PVOID *ctx)
 {
     ACCESS_MASK access;
@@ -216,6 +241,7 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
     *ctx = NULL;
     if (FlagOn(data->Iopb->OperationFlags, SL_OPEN_PAGING_FILE))
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (IsPipe(objs)) return PrePipe(data);
     if (!FromIsolated(data)) {
         if (gLevel == GSW_LEVEL_ALL && data->RequestorMode == UserMode &&
             !(data->Iopb->Parameters.Create.Options & FILE_OPEN_BY_FILE_ID) &&
@@ -336,7 +362,7 @@ static FLT_PREOP_CALLBACK_STATUS PreSetInfo(PFLT_CALLBACK_DATA data, PCFLT_RELAT
     NTSTATUS status;
     UNREFERENCED_PARAMETER(ctx);
 
-    if (!FromIsolated(data) || cls == FilePositionInformation || (gDiag & GSW_DIAG_FILES))
+    if (IsPipe(objs) || !FromIsolated(data) || cls == FilePositionInformation || (gDiag & GSW_DIAG_FILES))
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     if (!Check(data, TRUE, FALSE)) {
         data->IoStatus.Status = STATUS_ACCESS_DENIED;
@@ -381,9 +407,8 @@ static FLT_PREOP_CALLBACK_STATUS PreSetInfo(PFLT_CALLBACK_DATA data, PCFLT_RELAT
 static FLT_PREOP_CALLBACK_STATUS PreFsControl(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, PVOID *ctx)
 {
     ULONG code = data->Iopb->Parameters.FileSystemControl.Common.FsControlCode;
-    UNREFERENCED_PARAMETER(objs);
     UNREFERENCED_PARAMETER(ctx);
-    if ((code != FSCTL_SET_REPARSE_POINT && code != FSCTL_SET_REPARSE_POINT_EX) || !FromIsolated(data) || (gDiag & GSW_DIAG_FILES))
+    if (IsPipe(objs) || (code != FSCTL_SET_REPARSE_POINT && code != FSCTL_SET_REPARSE_POINT_EX) || !FromIsolated(data) || (gDiag & GSW_DIAG_FILES))
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     return Deny(data, NULL);
 }
@@ -396,7 +421,7 @@ static const FLT_OPERATION_REGISTRATION Ops[] = {
 };
 
 static const FLT_REGISTRATION Registration = {
-    sizeof(FLT_REGISTRATION), FLT_REGISTRATION_VERSION, 0,
+    sizeof(FLT_REGISTRATION), FLT_REGISTRATION_VERSION, FLTFL_REGISTRATION_SUPPORT_NPFS_MSFS,
     NULL, Ops, Unload,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
