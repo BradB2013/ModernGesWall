@@ -84,7 +84,7 @@ The main window shows everyday pages; "Show advanced" adds policy rules, trust r
 
 **Keyboard** (`keyboard block|allow`, default block): isolated programs get their desktop without
 hook and journal rights, which Windows requires for keyboard hooks and for reading other programs'
-key state. Raw input and screen capture are not covered. `gswctl key-watch`, run from an isolated
+key state. Raw input and screen capture are not covered. `gswctl privacy-test`, run from an isolated
 Command Prompt, shows what such a program sees.
 
 **Named pipes** (`pipe-secret <name>`): isolated programs cannot connect to the named pipe.

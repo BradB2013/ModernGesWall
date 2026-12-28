@@ -614,8 +614,8 @@ static void Diag(int argc, wchar_t **argv)
         if (m.Off & (1u << n)) wprintf(L"TEST MODE: %ls protection is OFF\n", names[n]);
 }
 
-/* Diagnostic: what a keylogger started like this would see. Run it from an isolated Command
-   Prompt, then type in another program. */
+/* Diagnostic: what a keylogger or screen grabber started like this would see. Run it from an
+   isolated Command Prompt, then type in another program. It only counts. */
 static unsigned int gHooked;
 
 static LRESULT CALLBACK CountKey(int code, WPARAM wparam, LPARAM lparam)
@@ -624,8 +624,88 @@ static LRESULT CALLBACK CountKey(int code, WPARAM wparam, LPARAM lparam)
     return CallNextHookEx(NULL, code, wparam, lparam);
 }
 
+static unsigned int gRaw;
+
+static LRESULT CALLBACK RawProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == WM_INPUT) {
+        RAWINPUT in;
+        UINT size = sizeof(in);
+        if (GetRawInputData((HRAWINPUT)lparam, RID_INPUT, &in, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+            in.header.dwType == RIM_TYPEKEYBOARD && in.data.keyboard.Message == WM_KEYDOWN)
+            gRaw++;
+    }
+    return DefWindowProc(window, message, wparam, lparam);
+}
+
+/* a hidden window that asks for every key press, wherever it is typed */
+static HWND RawWatch(void)
+{
+    WNDCLASS wc = { 0 };
+    RAWINPUTDEVICE keyboard = { 1, 6, RIDEV_INPUTSINK, NULL };
+    wc.lpfnWndProc = RawProc;
+    wc.hInstance = GetModuleHandle(NULL);
+    wc.lpszClassName = L"GswRawTest";
+    RegisterClass(&wc);
+    keyboard.hwndTarget = CreateWindow(wc.lpszClassName, L"", 0, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
+    if (!keyboard.hwndTarget || !RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard))) {
+        wprintf(L"Raw input: refused (error %lu)\n", GetLastError());
+        return NULL;
+    }
+    return keyboard.hwndTarget;
+}
+
+/* Reads pixels from the screen, or from one window, and says how many were not black.
+   Nothing is kept or saved. */
+static void ReadPixels(const wchar_t *what, HWND window)
+{
+    enum { SIDE = 200 };
+    static DWORD pixels[SIDE * SIDE];
+    BITMAPINFO info = { { sizeof(BITMAPINFOHEADER), SIDE, -SIDE, 1, 32, BI_RGB } };
+    HDC screen = GetDC(NULL), memory;
+    HBITMAP bitmap, old;
+    BOOL ok;
+    unsigned int i, lit = 0;
+    if (!screen) {
+        wprintf(L"%ls: refused (no screen, error %lu)\n", what, GetLastError());
+        return;
+    }
+    memory = CreateCompatibleDC(screen);
+    bitmap = CreateCompatibleBitmap(screen, SIDE, SIDE);
+    old = SelectObject(memory, bitmap);
+    ok = window ? PrintWindow(window, memory, 2 /* full content */)
+                : BitBlt(memory, 0, 0, SIDE, SIDE, screen, (GetSystemMetrics(SM_CXSCREEN) - SIDE) / 2,
+                         (GetSystemMetrics(SM_CYSCREEN) - SIDE) / 2, SRCCOPY | CAPTUREBLT);
+    SelectObject(memory, old);
+    if (!ok || !GetDIBits(screen, bitmap, 0, SIDE, pixels, &info, DIB_RGB_COLORS)) {
+        wprintf(L"%ls: refused (error %lu)\n", what, GetLastError());
+    } else {
+        for (i = 0; i < SIDE * SIDE; i++) if (pixels[i] & 0x00FFFFFF) lit++;
+        wprintf(L"%ls: %ls (%u of %u pixels not black)\n", what, lit ? L"READ" : L"only black", lit,
+                SIDE * SIDE);
+    }
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+    ReleaseDC(NULL, screen);
+}
+
+/* the window the user has been typing in, if it is another program's */
+static void ReadOtherWindow(void)
+{
+    HWND window = GetForegroundWindow();
+    DWORD pid = 0;
+    if (window) GetWindowThreadProcessId(window, &pid);
+    if (!window || pid == GetCurrentProcessId() || window == GetConsoleWindow()) {
+        wprintf(L"Other program's window: not tested (click into Notepad during the 15 seconds)\n");
+        return;
+    }
+    wprintf(L"The window in front belongs to process %lu.\n", pid);
+    ReadPixels(L"Other program's window", window);
+}
+
 static void KeyWatch(void)
 {
+    HWND raw = RawWatch();
     HHOOK hook = SetWindowsHookEx(WH_KEYBOARD_LL, CountKey, GetModuleHandle(NULL), 0);
     ULONGLONG end = GetTickCount64() + 15000;
     unsigned int polled = 0;
@@ -648,6 +728,12 @@ static void KeyWatch(void)
         UnhookWindowsHookEx(hook);
     }
     wprintf(L"Key polling: saw %u letters\n", polled);
+    if (raw) {
+        wprintf(L"Raw input: saw %u key presses\n", gRaw);
+        DestroyWindow(raw);
+    }
+    ReadPixels(L"Screen", NULL);
+    ReadOtherWindow();
 }
 
 static void Log(void)
@@ -790,7 +876,7 @@ int wmain(int argc, wchar_t **argv)
     if (argc < 2) goto usage;
     if (!wcscmp(argv[1], L"token-test") && argc == 3) { TokenTest(_wtoi(argv[2])); return 0; }
     if (!wcscmp(argv[1], L"signer") && argc == 3) return PrintSigner(argv[2]);
-    if (!wcscmp(argv[1], L"key-watch")) { KeyWatch(); return 0; }
+    if ((!wcscmp(argv[1], L"privacy-test") || !wcscmp(argv[1], L"key-watch"))) { KeyWatch(); return 0; }
     hr = FilterConnectCommunicationPort(GSW_PORT_NAME, 0, NULL, 0, NULL, &gPort);
     if (FAILED(hr)) {
         fwprintf(stderr, L"Protection is not running. Choose Start protection. (0x%08lx)\n", (unsigned long)hr);
