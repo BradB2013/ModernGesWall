@@ -20,6 +20,13 @@ var payload embed.FS
 
 var ntQuery = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQuerySystemInformation")
 
+const (
+	overlayID    = "{6B0D5C3E-2F4A-4E8B-9A17-5D2C8E714A90}"
+	overlayClass = `HKLM\SOFTWARE\Classes\CLSID\` + overlayID
+	// Windows loads only the first few overlays by name; the leading spaces sort it early
+	overlayKey = `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers\  GswUntrusted`
+)
+
 func testSigning() bool {
 	info := struct{ Length, Options uint32 }{Length: 8}
 	var n uint32
@@ -64,7 +71,7 @@ func install() error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range []string{"gsw.sys", "gswctl.exe", "gsw-tray.exe", "policy.txt"} {
+	for _, name := range []string{"gsw.sys", "gswctl.exe", "gsw-tray.exe", "gswovl.dll", "policy.txt"} {
 		data, err := payload.ReadFile("payload/" + name)
 		if err != nil {
 			return err
@@ -82,6 +89,18 @@ func install() error {
 			return fmt.Errorf("writing %s (run /uninstall and restart first if upgrading): %w", target, err)
 		}
 	}
+	// Explorer icon overlay on untrusted files (the CLSID matches shellext/overlay.c)
+	for _, a := range [][]string{
+		{overlayClass, "/ve", "/d", "GSW untrusted file overlay"},
+		{overlayClass + `\InprocServer32`, "/ve", "/d", filepath.Join(dir, "gswovl.dll")},
+		{overlayClass + `\InprocServer32`, "/v", "ThreadingModel", "/d", "Apartment"},
+		{overlayKey, "/ve", "/d", overlayID},
+	} {
+		if err := run("reg.exe", append(append([]string{"add"}, a...), "/f")...); err != nil {
+			return err
+		}
+	}
+
 	// Group Policy templates, so the settings show up in gpedit.msc
 	defs := filepath.Join(filepath.Dir(win.System32("")), "PolicyDefinitions")
 	for name, target := range map[string]string{"gsw.admx": "gsw.admx", "gsw.adml": `en-US\gsw.adml`} {
@@ -150,6 +169,8 @@ func install() error {
 }
 
 func uninstall() {
+	_ = run("reg.exe", "delete", overlayKey, "/f")
+	_ = run("reg.exe", "delete", overlayClass, "/f")
 	for _, class := range []string{"exefile", "lnkfile"} {
 		_ = run("reg.exe", "delete", `HKLM\SOFTWARE\Classes\`+class+`\shell\GswRun`, "/f")
 	}

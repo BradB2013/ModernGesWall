@@ -70,6 +70,10 @@ take precedence over a broader one.
 **Launch prompts** (`ask on|off`, Allow or Deny, themed like the notifications): when a program is stopped because it must run isolated (on
 administrator desktops), a question offers to start it isolated. Arguments are not carried over.
 
+When a program runs unisolated because it is trusted (Microsoft-signed, a trusted publisher, or
+named by your rules), a green notification says it was allowed. Explorer marks untrusted files with
+a red badge (restart Explorer or sign in again after installing).
+
 The main window shows everyday pages; "Show advanced" adds policy rules, trust rules and file lists.
 
 **Keyboard** (`keyboard block|allow`, default block): isolated programs get their desktop without
@@ -82,7 +86,7 @@ Command Prompt, shows what such a program sees.
 **Devices**: isolated programs have no administrator rights, so Windows itself refuses raw disk and
 driver access; writes to USB drives follow the file rules. Camera and microphone are not covered.
 
-Not yet matching classic GeSWall: registry redirection, merged folder listings, icon overlays,
+Not yet matching classic GeSWall: registry redirection, merged folder listings,
 rules for other named system objects, screen capture protection.
 
 **Trust Microsoft-signed downloads** (off by default): the tray verifies downloaded .exe files and

@@ -51,7 +51,10 @@ type paintStruct struct {
 	Reserved           [32]byte
 }
 
-type alert struct{ program, action, target, kind string }
+type alert struct {
+	program, action, target, kind string
+	allowed                       bool // let through, not blocked
+}
 
 const (
 	popupWidth, headerHeight, rowHeight = 430, 34, 44
@@ -60,14 +63,16 @@ const (
 )
 
 var (
-	popup, listBox          uintptr
-	running                 *dialog
-	alerts                  []alert
-	plainFont, boldFont     uintptr
-	headerBrush, bodyBrush  uintptr
-	listShown               string
-	rowPids                 []uint32 // PID behind each list row, 0 for headings
-	endButton, endAllButton uintptr
+	popup, allowedPopup      uintptr
+	listBox                  uintptr
+	running                  *dialog
+	alerts, allowedAlerts    []alert
+	allowedHead, allowedBody uintptr
+	plainFont, boldFont      uintptr
+	headerBrush, bodyBrush   uintptr
+	listShown                string
+	rowPids                  []uint32 // PID behind each list row, 0 for headings
+	endButton, endAllButton  uintptr
 )
 
 // clean drops control characters from names chosen by untrusted programs.
@@ -115,6 +120,9 @@ func toAlert(e *logEntry) alert {
 		a.kind = "(Registry)"
 	case 3:
 		a.action, a.target, a.kind = "BLOCKED connection", "Network access", "(Network)"
+	case 5, 6, 7:
+		a.action, a.allowed = "was allowed", true
+		a.kind = map[uint32]string{5: "(Signed by Microsoft)", 6: "(Trusted publisher)", 7: "(Trusted by your rules)"}[e.Kind]
 	default:
 		a.kind = "(Process)"
 		if e.Image[0] == 0 { // stopped before it started
@@ -124,25 +132,65 @@ func toAlert(e *logEntry) alert {
 	return a
 }
 
+// Two popups share the corner: blocked actions, and above them what was allowed.
 func showAlerts(fresh []alert) {
-	alerts = append(alerts, fresh...)
-	if len(alerts) > maxAlerts {
-		alerts = alerts[len(alerts)-maxAlerts:]
+	var blocked, allowed []alert
+	for _, a := range fresh {
+		if a.allowed {
+			allowed = append(allowed, a)
+		} else {
+			blocked = append(blocked, a)
+		}
 	}
-	var work rect
-	sysParams.Call(0x30 /* work area */, 0, uintptr(unsafe.Pointer(&work)), 0)
-	h := int32(headerHeight + rowHeight*len(alerts) + 6)
-	x, y := work.Right-popupWidth-8, work.Bottom-h-8
-	// topmost, shown without taking focus
-	setPos.Call(popup, ^uintptr(0), uintptr(x), uintptr(y), popupWidth, uintptr(h), 0x10|0x40)
-	invalidate.Call(popup, 0, 1)
-	setTimer.Call(popup, 2, popupMillis, 0)
+	latest := func(list []alert) []alert {
+		if len(list) > maxAlerts {
+			return list[len(list)-maxAlerts:]
+		}
+		return list
+	}
+	alerts = latest(append(alerts, blocked...))
+	allowedAlerts = latest(append(allowedAlerts, allowed...))
+	restack()
+	for _, p := range []struct {
+		wnd  uintptr
+		list []alert
+	}{{popup, blocked}, {allowedPopup, allowed}} {
+		if len(p.list) > 0 {
+			invalidate.Call(p.wnd, 0, 1)
+			setTimer.Call(p.wnd, 2, popupMillis, 0)
+		}
+	}
 }
 
-func hidePopup() {
-	killTimer.Call(popup, 2)
-	showWindow.Call(popup, 0)
-	alerts = nil
+// restack places the popups that have something to show, from the bottom up.
+func restack() {
+	var work rect
+	sysParams.Call(0x30 /* work area */, 0, uintptr(unsafe.Pointer(&work)), 0)
+	bottom := work.Bottom - 8
+	for _, p := range []struct {
+		wnd  uintptr
+		rows int
+	}{{popup, len(alerts)}, {allowedPopup, len(allowedAlerts)}} {
+		if p.rows == 0 {
+			continue
+		}
+		h := int32(headerHeight + rowHeight*p.rows + 6)
+		// topmost, shown without taking focus
+		setPos.Call(p.wnd, ^uintptr(0), uintptr(work.Right-popupWidth-8), uintptr(bottom-h), popupWidth,
+			uintptr(h), 0x10|0x40)
+		bottom -= h + 8
+	}
+}
+
+func hidePopup(wnd uintptr) {
+	killTimer.Call(wnd, 2)
+	showWindow.Call(wnd, 0)
+	if wnd == allowedPopup {
+		allowedAlerts = nil
+	} else {
+		alerts = nil
+	}
+	restack()
 }
 
 func draw(dc, font uintptr, s string, r rect, flags uintptr) {
@@ -166,18 +214,25 @@ func paint(wnd uintptr) {
 	defer endPaint.Call(wnd, uintptr(unsafe.Pointer(&ps)))
 	var all rect
 	clientRect.Call(wnd, uintptr(unsafe.Pointer(&all)))
-	fillRect.Call(dc, uintptr(unsafe.Pointer(&all)), bodyBrush)
+	list, body, header, title := alerts, bodyBrush, headerBrush, "GSW Policy Notifications"
+	if wnd == allowedPopup {
+		list, body, header, title = allowedAlerts, allowedBody, allowedHead, "The following was allowed"
+	}
+	fillRect.Call(dc, uintptr(unsafe.Pointer(&all)), body)
 	head := rect{0, 0, all.Right, headerHeight}
-	fillRect.Call(dc, uintptr(unsafe.Pointer(&head)), headerBrush)
+	fillRect.Call(dc, uintptr(unsafe.Pointer(&head)), header)
 	bkMode.Call(dc, 1 /* transparent */)
 	textColor.Call(dc, 0x8B3A1F) // blue, as 0xBBGGRR
+	if wnd == allowedPopup {
+		textColor.Call(dc, 0x1E4A14) // dark green
+	}
 	drawLogo(dc, 10, 8, 18)
-	draw(dc, boldFont, "GSW Policy Notifications", rect{34, 0, all.Right - 36, headerHeight}, 0)
+	draw(dc, boldFont, title, rect{34, 0, all.Right - 36, headerHeight}, 0)
 	textColor.Call(dc, 0x1F1FC0) // red
 	draw(dc, boldFont, "\u2715", rect{all.Right - 32, 0, all.Right - 10, headerHeight}, 0x1)
 	textColor.Call(dc, 0x101010)
 	y := int32(headerHeight + 3)
-	for _, a := range alerts {
+	for _, a := range list {
 		nameWidth := width(dc, boldFont, a.program)
 		if nameWidth > all.Right/2 {
 			nameWidth = all.Right / 2
@@ -195,7 +250,7 @@ func popupProc(wnd, msg, wparam, lparam uintptr) uintptr {
 		paint(wnd)
 		return 0
 	case wmTimer:
-		hidePopup()
+		hidePopup(wnd)
 		return 0
 	case 0x0021: // mouse activate: never take focus
 		return 3
@@ -203,10 +258,10 @@ func popupProc(wnd, msg, wparam, lparam uintptr) uintptr {
 		x, y := int32(int16(lparam)), int32(int16(lparam>>16))
 		if !(y < headerHeight && x > popupWidth-40) {
 			// a click on a stopped program offers to start it isolated
-			if row := int(y-headerHeight-3) / rowHeight; y >= headerHeight && row < len(alerts) &&
+			if row := int(y-headerHeight-3) / rowHeight; wnd == popup && y >= headerHeight && row < len(alerts) &&
 				alerts[row].kind == "(Process)" {
 				target := alerts[row].target
-				hidePopup()
+				hidePopup(wnd)
 				offerRun(target)
 				return 0
 			}
@@ -216,7 +271,7 @@ func popupProc(wnd, msg, wparam, lparam uintptr) uintptr {
 				start(win.System32("notepad.exe"), filepath.Join(dir, "history.log"))
 			}
 		}
-		hidePopup()
+		hidePopup(wnd)
 		return 0
 	}
 	r, _, _ := defProc.Call(wnd, msg, wparam, lparam)
@@ -347,5 +402,9 @@ func createWindows() {
 	newClass("GswPopup", syscall.NewCallback(popupProc), 0)
 	// topmost, no taskbar button, no activation; borderless popup with a thin frame
 	popup, _, _ = createWindow.Call(0x8|0x80|0x08000000, uintptr(unsafe.Pointer(win.U("GswPopup"))), 0,
+		0x80000000|0x00800000, 0, 0, popupWidth, 100, 0, 0, 0, 0)
+	allowedHead, _, _ = solidBrush.Call(0x8FD99A) // green, as 0xBBGGRR
+	allowedBody, _, _ = solidBrush.Call(0xDDF6DF) // pale green
+	allowedPopup, _, _ = createWindow.Call(0x8|0x80|0x08000000, uintptr(unsafe.Pointer(win.U("GswPopup"))), 0,
 		0x80000000|0x00800000, 0, 0, popupWidth, 100, 0, 0, 0, 0)
 }

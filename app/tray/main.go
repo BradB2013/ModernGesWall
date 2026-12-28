@@ -162,6 +162,8 @@ func describe(e *logEntry) string {
 	return fmt.Sprintf("%q (pid %d) %s %q %s", a.program, e.Pid, a.action, a.target, a.kind)
 }
 
+var announced = map[string]time.Time{}
+
 func poll() {
 	restrictNew()
 	r, ok := readLog()
@@ -186,10 +188,16 @@ func poll() {
 		missed, n = n-logEntries, logEntries
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "history.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	var alerts []alert
+	var fresh []alert
 	for i := r.Total - n; i != r.Total; i++ {
 		e := &r.Entries[i%logEntries]
-		alerts = append(alerts, toAlert(e))
+		// a program started over and over is announced once a minute
+		if a := toAlert(e); !a.allowed || time.Since(announced[a.target]) > time.Minute {
+			if a.allowed {
+				announced[a.target] = time.Now()
+			}
+			fresh = append(fresh, a)
+		}
 		if err == nil {
 			fmt.Fprintf(f, "%s  %s\r\n", time.Now().Format("2006-01-02 15:04:05"), describe(e))
 		}
@@ -202,10 +210,10 @@ func poll() {
 	}
 	p := effective()
 	if !p.Quiet {
-		showAlerts(alerts)
+		showAlerts(fresh)
 	}
 	if !p.NoAsk {
-		askToRun(alerts)
+		askToRun(fresh)
 	}
 }
 

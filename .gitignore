@@ -2,3 +2,4 @@ out/
 packages/
 app/setup/payload/*.sys
 app/setup/payload/*.exe
+app/setup/payload/*.dll

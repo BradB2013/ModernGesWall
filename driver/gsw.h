@@ -8,6 +8,10 @@
 #define GSW_DENY_REG  2
 #define GSW_DENY_NET  3
 #define GSW_DENY_PROC 4
+/* not denials: a program was let through because it is trusted */
+#define GSW_ALLOW_MICROSOFT 5
+#define GSW_ALLOW_PUBLISHER 6
+#define GSW_ALLOW_RULE      7 /* named by the policy: its hash, or "app never" */
 
 extern PFLT_FILTER gFilter;
 extern volatile LONG gNetMode;

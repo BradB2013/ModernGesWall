@@ -35,6 +35,10 @@ jobs:
           $pay = 'app\setup\payload'
           cl /nologo /W3 /MT /Fo"out\\" /Fe"$pay\gswctl.exe" ctl\gswctl.c fltlib.lib advapi32.lib user32.lib wintrust.lib crypt32.lib
           if ($LASTEXITCODE) { throw 'gswctl build failed' }
+          rc /nologo /fo out\overlay.res shellext\overlay.rc
+          if ($LASTEXITCODE) { throw 'overlay resources failed' }
+          cl /nologo /W3 /MT /LD /Fo"out\\" /Fe"$pay\gswovl.dll" shellext\overlay.c out\overlay.res user32.lib ole32.lib uuid.lib /link /IMPLIB:out\gswovl.lib
+          if ($LASTEXITCODE) { throw 'overlay build failed' }
           $sys = Get-ChildItem driver -Recurse -Filter gsw.sys | Select-Object -First 1
           Copy-Item $sys.FullName "$pay\gsw.sys"
           # throwaway test certificate: loads only with test signing on

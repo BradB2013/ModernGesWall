@@ -161,7 +161,8 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
     BOOLEAN isolate, inherited, guarded = FALSE;
     PFLT_FILE_NAME_INFORMATION image = NULL;
     ULONG64 who;
-    ULONG cls = 0, app = 0, net = 0;
+    ULONG cls = 0, app = 0, net = 0, allowed = 0;
+    UCHAR label;
     LONG level = gLevel;
     HANDLE from;
 
@@ -197,16 +198,22 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
             cls = GSW_CLASS_NEVER;
             guarded = TRUE; /* still watched for untrusted libraries beside it */
         }
-        if (cls == GSW_CLASS_NEVER) goto decided;
+        if (cls == GSW_CLASS_NEVER) {
+            allowed = GSW_ALLOW_RULE;
+            goto decided;
+        }
         isolate = cls == GSW_CLASS_ISOLATE ||
                   (level == GSW_LEVEL_ALL && info->FileObject &&
                    (FileIsLabeled(info->FileObject) ||
                     FileIsForeign(info->FileObject, image ? &image->Name : NULL)));
         /* downloaded but signed by Microsoft: allowed, unless it is a tool that runs other content */
-        if (!isolate && level == GSW_LEVEL_ALL && info->FileObject &&
-            LabelVerified(FileLabel(info->FileObject))) {
+        label = !isolate && level == GSW_LEVEL_ALL && info->FileObject ? FileLabel(info->FileObject) : 0;
+        if (LabelVerified(label)) {
             if (info->ImageFileName && IsHostImage(info->ImageFileName)) isolate = TRUE;
-            else guarded = TRUE;
+            else {
+                guarded = TRUE;
+                allowed = label == GSW_LABEL_MICROSOFT ? GSW_ALLOW_MICROSOFT : GSW_ALLOW_PUBLISHER;
+            }
         }
     }
 
@@ -220,7 +227,6 @@ decided:
         info->CreationStatus = STATUS_ACCESS_DENIED;
         return;
     }
-    if (image) FltReleaseFileNameInformation(image);
 
     /* if we cannot record an isolated process, do not let it run */
     if (!NT_SUCCESS(ProcSet(pid, isolate)) && isolate)
@@ -229,7 +235,9 @@ decided:
         ProcSetName(pid, info->ImageFileName);
         ProcSetApp(pid, who, net);
         if (guarded || ProcIsGuarded(from)) ProcSetGuarded(pid);
+        if (allowed && image) LogDeny(allowed, pid, &image->Name); /* after the name is recorded */
     }
+    if (image) FltReleaseFileNameInformation(image);
 }
 
 /* Isolated programs get their desktop without the keyboard-watching rights. SetWindowsHookEx

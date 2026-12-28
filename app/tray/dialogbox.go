@@ -125,10 +125,12 @@ func place(height int32, corner bool) (int32, int32) {
 	sysParams.Call(0x30 /* work area */, 0, uintptr(unsafe.Pointer(&work)), 0)
 	if corner {
 		bottom := work.Bottom - 8
-		if seen, _, _ := user32.NewProc("IsWindowVisible").Call(popup); popup != 0 && seen != 0 {
-			var r rect
-			windowRect.Call(popup, uintptr(unsafe.Pointer(&r)))
-			bottom = r.Top - 8
+		for _, wnd := range []uintptr{popup, allowedPopup} { // above whichever notifications are up
+			if seen, _, _ := user32.NewProc("IsWindowVisible").Call(wnd); wnd != 0 && seen != 0 {
+				var r rect
+				windowRect.Call(wnd, uintptr(unsafe.Pointer(&r)))
+				bottom = min(bottom, r.Top-8)
+			}
 		}
 		return work.Right - boxWidth - 8, bottom - height
 	}
