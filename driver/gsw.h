@@ -8,6 +8,9 @@
 #define GSW_DENY_REG  2
 #define GSW_DENY_NET  3
 #define GSW_DENY_PROC 4
+/* not denials: a change went to a private copy instead */
+#define GSW_REDIRECT_FILE   8
+#define GSW_REDIRECT_REG    9
 /* not denials: a program was let through because it is trusted */
 #define GSW_ALLOW_MICROSOFT 5
 #define GSW_ALLOW_PUBLISHER 6

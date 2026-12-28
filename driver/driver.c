@@ -319,7 +319,7 @@ void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path)
     }
     KeAcquireSpinLock(&gLogLock, &irql);
     /* programs retry the same registry keys constantly: do not let that bury everything else */
-    if (kind == GSW_DENY_REG) {
+    if (kind == GSW_DENY_REG || kind == GSW_REDIRECT_REG || kind == GSW_REDIRECT_FILE) {
         unsigned int i, n = gLog->Total < GSW_LOG_ENTRIES ? gLog->Total : GSW_LOG_ENTRIES;
         for (i = 1; i <= n && i <= 4; i++) /* the last few only */
             if (RtlCompareMemory(&gLog->Entries[(gLog->Total - i) % GSW_LOG_ENTRIES], &e, sizeof(e)) == sizeof(e)) {

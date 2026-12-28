@@ -786,7 +786,8 @@ static void KeyWatch(void)
 static void Log(void)
 {
     static const wchar_t *kinds[] = { L"?", L"file", L"registry", L"network", L"process",
-        L"allowed (Microsoft)", L"allowed (publisher)", L"allowed (policy)" };
+        L"allowed (Microsoft)", L"allowed (publisher)", L"allowed (policy)",
+        L"redirected file", L"redirected registry" };
     GSW_HEADER h = { GSW_CMD_GET_LOG };
     static GSW_LOG_REPLY r;
     unsigned int i, n, start;

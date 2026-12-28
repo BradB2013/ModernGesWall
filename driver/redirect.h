@@ -260,6 +260,11 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
     RtlAppendUnicodeStringToString(&shadow, &folder);
     RtlAppendUnicodeStringToString(&shadow, &relative);
 
+    mayCreate = disposition == FILE_CREATE || disposition == FILE_OPEN_IF ||
+                disposition == FILE_OVERWRITE_IF || disposition == FILE_SUPERSEDE;
+    mayModify = (access & changes) != 0 || disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF ||
+                disposition == FILE_SUPERSEDE || (options & FILE_DELETE_ON_CLOSE) != 0;
+
     /* a private copy that already exists is what the program sees from now on */
     status = OpenAs(objs, &shadow, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     FILE_OPEN, FILE_NON_DIRECTORY_FILE, &opened, NULL);
@@ -268,11 +273,6 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
         goto reparse;
     }
     if (!wantsWrite) goto done;
-
-    mayCreate = disposition == FILE_CREATE || disposition == FILE_OPEN_IF ||
-                disposition == FILE_OVERWRITE_IF || disposition == FILE_SUPERSEDE;
-    mayModify = (access & changes) != 0 || disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF ||
-                disposition == FILE_SUPERSEDE || (options & FILE_DELETE_ON_CLOSE) != 0;
 
     /* succeeds only if the user could have changed the original anyway */
     status = OpenAs(objs, &name, mayModify ? FILE_READ_DATA | FILE_WRITE_DATA : FILE_READ_DATA,
@@ -299,15 +299,18 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
             goto done;
         CloseOpened(&dir);
         if (!NT_SUCCESS(MakeParents(objs, &shadow, root.Length))) goto done;
+        mayModify = TRUE; /* a new file: report it */
     } else {
         goto done;
     }
 
 reparse:
     /* the I/O manager starts over with the new name and checks access again */
-    if (NT_SUCCESS(IoReplaceFileObjectName(data->Iopb->TargetFileObject, shadow.Buffer, shadow.Length)))
+    if (NT_SUCCESS(IoReplaceFileObjectName(data->Iopb->TargetFileObject, shadow.Buffer, shadow.Length))) {
+        /* name still holds the original path, which is what the user knows */
+        if (mayModify) LogDeny(GSW_REDIRECT_FILE, PsGetCurrentProcessId(), &name);
         handled = Complete(data, STATUS_REPARSE, IO_REPARSE, result);
-    else
+    } else
         handled = Complete(data, STATUS_ACCESS_DENIED, 0, result);
 
 done:

@@ -35,6 +35,7 @@ Rules are not saved across reboots; run `apply` again after loading.
 - Tray: Settings screen and Untrusted files window.
 
 - Policy editor: per-application start mode, network and Allow / Read only / Deny / Redirect rules.
+- Notifications: light red for blocked, sky blue for redirected, green for allowed.
 - File redirection (off by default): changes go to private copies under
   %LOCALAPPDATA%\GswRedirect. Folder listings show isolated programs their private
   copies and new files. Limits: renaming a new file over an original is blocked;

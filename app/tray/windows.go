@@ -54,6 +54,7 @@ type paintStruct struct {
 type alert struct {
 	program, action, target, kind string
 	allowed                       bool // let through, not blocked
+	redirected                    bool // changed in a private copy, not blocked
 }
 
 const (
@@ -64,6 +65,10 @@ const (
 
 var (
 	popup, allowedPopup      uintptr
+	redirectPopup            uintptr
+	redirectAlerts           []alert
+	redirectHead, redirectBg uintptr
+	blockedHead, blockedBody uintptr
 	listBox                  uintptr
 	running                  *dialog
 	alerts, allowedAlerts    []alert
@@ -120,6 +125,11 @@ func toAlert(e *logEntry) alert {
 		a.kind = "(Registry)"
 	case 3:
 		a.action, a.target, a.kind = "BLOCKED connection", "Network access", "(Network)"
+	case 8, 9:
+		a.action, a.redirected, a.kind = "change redirected", true, "(File)"
+		if e.Kind == 9 {
+			a.kind = "(Registry)"
+		}
 	case 5, 6, 7:
 		a.action, a.allowed = "was allowed", true
 		a.kind = map[uint32]string{5: "(Signed by Microsoft)", 6: "(Trusted publisher)", 7: "(Trusted by your rules)"}[e.Kind]
@@ -132,13 +142,17 @@ func toAlert(e *logEntry) alert {
 	return a
 }
 
-// Two popups share the corner: blocked actions, and above them what was allowed.
+// Three popups share the corner: blocked actions, above them what was redirected,
+// and above that what was allowed.
 func showAlerts(fresh []alert) {
-	var blocked, allowed []alert
+	var blocked, redirected, allowed []alert
 	for _, a := range fresh {
-		if a.allowed {
+		switch {
+		case a.allowed:
 			allowed = append(allowed, a)
-		} else {
+		case a.redirected:
+			redirected = append(redirected, a)
+		default:
 			blocked = append(blocked, a)
 		}
 	}
@@ -149,12 +163,13 @@ func showAlerts(fresh []alert) {
 		return list
 	}
 	alerts = latest(append(alerts, blocked...))
+	redirectAlerts = latest(append(redirectAlerts, redirected...))
 	allowedAlerts = latest(append(allowedAlerts, allowed...))
 	restack()
 	for _, p := range []struct {
 		wnd  uintptr
 		list []alert
-	}{{popup, blocked}, {allowedPopup, allowed}} {
+	}{{popup, blocked}, {redirectPopup, redirected}, {allowedPopup, allowed}} {
 		if len(p.list) > 0 {
 			invalidate.Call(p.wnd, 0, 1)
 			setTimer.Call(p.wnd, 2, popupMillis, 0)
@@ -170,7 +185,7 @@ func restack() {
 	for _, p := range []struct {
 		wnd  uintptr
 		rows int
-	}{{popup, len(alerts)}, {allowedPopup, len(allowedAlerts)}} {
+	}{{popup, len(alerts)}, {redirectPopup, len(redirectAlerts)}, {allowedPopup, len(allowedAlerts)}} {
 		if p.rows == 0 {
 			continue
 		}
@@ -185,9 +200,12 @@ func restack() {
 func hidePopup(wnd uintptr) {
 	killTimer.Call(wnd, 2)
 	showWindow.Call(wnd, 0)
-	if wnd == allowedPopup {
+	switch wnd {
+	case allowedPopup:
 		allowedAlerts = nil
-	} else {
+	case redirectPopup:
+		redirectAlerts = nil
+	default:
 		alerts = nil
 	}
 	restack()
@@ -214,18 +232,21 @@ func paint(wnd uintptr) {
 	defer endPaint.Call(wnd, uintptr(unsafe.Pointer(&ps)))
 	var all rect
 	clientRect.Call(wnd, uintptr(unsafe.Pointer(&all)))
-	list, body, header, title := alerts, bodyBrush, headerBrush, "GSW Policy Notifications"
-	if wnd == allowedPopup {
+	list, body, header, title := alerts, blockedBody, blockedHead, "GSW Policy Notifications"
+	ink := uintptr(0x14147A) // dark red, as 0xBBGGRR
+	switch wnd {
+	case allowedPopup:
 		list, body, header, title = allowedAlerts, allowedBody, allowedHead, "The following was allowed"
+		ink = 0x1E4A14 // dark green
+	case redirectPopup:
+		list, body, header, title = redirectAlerts, redirectBg, redirectHead, "Redirected to private copies"
+		ink = 0x8B3A1F // blue
 	}
 	fillRect.Call(dc, uintptr(unsafe.Pointer(&all)), body)
 	head := rect{0, 0, all.Right, headerHeight}
 	fillRect.Call(dc, uintptr(unsafe.Pointer(&head)), header)
 	bkMode.Call(dc, 1 /* transparent */)
-	textColor.Call(dc, 0x8B3A1F) // blue, as 0xBBGGRR
-	if wnd == allowedPopup {
-		textColor.Call(dc, 0x1E4A14) // dark green
-	}
+	textColor.Call(dc, ink)
 	drawLogo(dc, 10, 8, 18)
 	draw(dc, boldFont, title, rect{34, 0, all.Right - 36, headerHeight}, 0)
 	textColor.Call(dc, 0x1F1FC0) // red
@@ -402,6 +423,12 @@ func createWindows() {
 	newClass("GswPopup", syscall.NewCallback(popupProc), 0)
 	// topmost, no taskbar button, no activation; borderless popup with a thin frame
 	popup, _, _ = createWindow.Call(0x8|0x80|0x08000000, uintptr(unsafe.Pointer(win.U("GswPopup"))), 0,
+		0x80000000|0x00800000, 0, 0, popupWidth, 100, 0, 0, 0, 0)
+	blockedHead, _, _ = solidBrush.Call(0x9E9EFF)  // light red
+	blockedBody, _, _ = solidBrush.Call(0xE4E4FF)  // pale red
+	redirectHead, _, _ = solidBrush.Call(0xFACE87) // sky blue
+	redirectBg, _, _ = solidBrush.Call(0xFFF4DF)   // pale sky blue
+	redirectPopup, _, _ = createWindow.Call(0x8|0x80|0x08000000, uintptr(unsafe.Pointer(win.U("GswPopup"))), 0,
 		0x80000000|0x00800000, 0, 0, popupWidth, 100, 0, 0, 0, 0)
 	allowedHead, _, _ = solidBrush.Call(0x8FD99A) // green, as 0xBBGGRR
 	allowedBody, _, _ = solidBrush.Call(0xDDF6DF) // pale green

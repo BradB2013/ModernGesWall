@@ -214,6 +214,8 @@ static BOOLEAN RedirectNewKey(PREG_CREATE_KEY_INFORMATION info, PUNICODE_STRING 
         InitializeObjectAttributes(&oa, &path,
             OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_FORCE_ACCESS_CHECK, NULL, NULL);
         status = ZwCreateKey(&key, access, &oa, 0, NULL, options, &disposition);
+        if (NT_SUCCESS(status) && disposition == REG_CREATED_NEW_KEY)
+            LogDeny(GSW_REDIRECT_REG, PsGetCurrentProcessId(), full);
     }
     *result = NT_SUCCESS(status) ? HandOut(info, key, create, disposition) : status;
     handled = TRUE;

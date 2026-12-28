@@ -9,7 +9,7 @@ static BOOLEAN gRegistered;
    downloading in a browser. Every change is still checked when it is made (create, set,
    delete, rename, security). */
 /* the history says which operation was refused */
-static void LogKey(PCUNICODE_STRING name, PCWSTR operation)
+static void ReportKey(unsigned int kind, PCUNICODE_STRING name, PCWSTR operation)
 {
     WCHAR buf[GSW_MAX_PATH];
     UNICODE_STRING text;
@@ -25,7 +25,12 @@ static void LogKey(PCUNICODE_STRING name, PCWSTR operation)
     RtlAppendUnicodeToString(&text, L" [");
     RtlAppendUnicodeToString(&text, operation);
     RtlAppendUnicodeToString(&text, L"]");
-    LogDeny(GSW_DENY_REG, PsGetCurrentProcessId(), &text);
+    LogDeny(kind, PsGetCurrentProcessId(), &text);
+}
+
+static void LogKey(PCUNICODE_STRING name, PCWSTR operation)
+{
+    ReportKey(GSW_DENY_REG, name, operation);
 }
 
 static BOOLEAN OwnStore(PCUNICODE_STRING name, ULONG64 who); /* regredirect.h */
@@ -91,6 +96,7 @@ static NTSTATUS CheckValue(PVOID object, PUNICODE_STRING value, ULONG type, PVOI
     } else {
         status = RedirectValue(object, name, value, type, data, size, remove);
         if (status == STATUS_ACCESS_DENIED) LogKey(name, operation);
+        else if (status == STATUS_CALLBACK_BYPASS) ReportKey(GSW_REDIRECT_REG, name, operation);
     }
     CmCallbackReleaseKeyObjectIDEx(name);
     return status;

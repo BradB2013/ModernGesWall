@@ -191,9 +191,9 @@ func poll() {
 	var fresh []alert
 	for i := r.Total - n; i != r.Total; i++ {
 		e := &r.Entries[i%logEntries]
-		// a program started over and over is announced once a minute
-		if a := toAlert(e); !a.allowed || time.Since(announced[a.target]) > time.Minute {
-			if a.allowed {
+		// repeated starts and redirects are announced once a minute
+		if a := toAlert(e); !(a.allowed || a.redirected) || time.Since(announced[a.target]) > time.Minute {
+			if a.allowed || a.redirected {
 				announced[a.target] = time.Now()
 			}
 			fresh = append(fresh, a)
