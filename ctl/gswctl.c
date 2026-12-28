@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <fltuser.h>
 #include <sddl.h>
+#include <winsafer.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -307,6 +308,9 @@ static BOOL IsPowerful(HANDLE process)
 
 /* A copy of our own sign-in without administrator rights: the Administrators group is
    deny-only, privileges are removed and integrity is Medium. */
+/* Which way of removing rights; 1 is what "run" uses, the others exist for token-test. */
+static int gToken = 1;
+
 static HANDLE LimitedToken(SECURITY_ATTRIBUTES *sa)
 {
     HANDLE own, token;
@@ -325,9 +329,17 @@ static HANDLE LimitedToken(SECURITY_ATTRIBUTES *sa)
                           TOKEN_ADJUST_DEFAULT, &own) ||
         !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins, &adminsSize) ||
         !CreateWellKnownSid(WinMediumLabelSid, NULL, medium, &mediumSize) ||
-        !CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 1, &disable,
-                               0, NULL, 0, NULL, &token))
+        (gToken == 6 ? !DuplicateTokenEx(own, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &token)
+         : gToken != 4 && !CreateRestrictedToken(own, (gToken == 5 ? 0 : DISABLE_MAX_PRIVILEGE) | LUA_TOKEN,
+                                                 1, &disable, 0, NULL, 0, NULL, &token)))
         Die(L"removing administrator rights", GetLastError());
+    if (gToken == 4) { /* the "basic user" token Windows itself builds */
+        SAFER_LEVEL_HANDLE level;
+        if (!SaferCreateLevel(SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN, &level, NULL) ||
+            !SaferComputeTokenFromLevel(level, own, &token, 0, NULL))
+            Die(L"removing administrator rights", GetLastError());
+        SaferCloseLevel(level);
+    }
 
     /* an administrator's default permissions would lock the program out of its own objects */
     user = TokenData(own, TokenUser);
@@ -349,8 +361,9 @@ static HANDLE LimitedToken(SECURITY_ATTRIBUTES *sa)
         !GetSecurityDescriptorDacl(sa->lpSecurityDescriptor, &present, &dacl.DefaultDacl, &defaulted))
         Die(L"setting permissions", GetLastError());
     owner.Owner = user->User.Sid;
-    if (!SetTokenInformation(token, TokenOwner, &owner, sizeof(owner)) ||
-        !SetTokenInformation(token, TokenDefaultDacl, &dacl, sizeof(dacl)) ||
+    if ((gToken != 2 && gToken != 6 &&
+         (!SetTokenInformation(token, TokenOwner, &owner, sizeof(owner)) ||
+          !SetTokenInformation(token, TokenDefaultDacl, &dacl, sizeof(dacl)))) ||
         !SetTokenInformation(token, TokenIntegrityLevel, &label,
                              sizeof(label) + GetLengthSid(medium)))
         Die(L"removing administrator rights", GetLastError());
@@ -452,6 +465,32 @@ static void Run(int argc, wchar_t **argv, BOOL isolate)
     wprintf(L"%ls pid %lu\n", isolate ? L"isolated" : L"NOT ISOLATED,", pi.dwProcessId);
 }
 
+/* Diagnostic: open Edge, NOT isolated, with a fresh profile, its rights removed in way n
+   (0 = not removed at all). */
+static void TokenTest(int n)
+{
+    static wchar_t edge[MAX_PATH], profile[MAX_PATH], cmd[2048];
+    STARTUPINFO si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    SECURITY_ATTRIBUTES sa = { 0 };
+    BOOL ok;
+
+    ExpandEnvironmentStrings(L"%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe", edge, MAX_PATH);
+    ExpandEnvironmentStrings(L"%LOCALAPPDATA%\\GswTest", profile, MAX_PATH);
+    _snwprintf_s(cmd, ARRAYSIZE(cmd), _TRUNCATE, L"\"%ls\" \"--user-data-dir=%ls%d-%lu\" --no-first-run",
+                 edge, profile, n, GetTickCount());
+    gToken = n;
+    if (n) {
+        HANDLE token = LimitedToken(&sa);
+        ok = CreateProcessAsUser(token, NULL, cmd, n == 3 ? NULL : &sa, n == 3 ? NULL : &sa, FALSE, 0,
+                                 NULL, NULL, &si, &pi);
+    } else {
+        ok = CreateProcess(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    }
+    if (!ok) StartFailed();
+    wprintf(L"Edge started, method %d, NOT ISOLATED, pid %lu\n", n, pi.dwProcessId);
+}
+
 static void Log(void)
 {
     static const wchar_t *kinds[] = { L"?", L"file", L"registry", L"network", L"process" };
@@ -527,6 +566,7 @@ int wmain(int argc, wchar_t **argv)
 {
     HRESULT hr;
     if (argc < 2) goto usage;
+    if (!wcscmp(argv[1], L"token-test") && argc == 3) { TokenTest(_wtoi(argv[2])); return 0; }
     hr = FilterConnectCommunicationPort(GSW_PORT_NAME, 0, NULL, 0, NULL, &gPort);
     if (FAILED(hr)) {
         fwprintf(stderr, L"Protection is not running. Choose Start protection. (0x%08lx)\n", (unsigned long)hr);
