@@ -43,6 +43,13 @@ jobs:
           & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint "$pay\gsw.sys"
           if ($LASTEXITCODE) { throw 'signing failed' }
           Push-Location app
+          # the logo as the programs' icon
+          foreach ($name in 'tray','setup') {
+            rc /nologo /fo "..\out\$name.res" "$name\app.rc"
+            if ($LASTEXITCODE) { throw 'resource compile failed' }
+            cvtres /nologo /machine:x64 "/out:$name\rsrc_windows_amd64.syso" "..\out\$name.res"
+            if ($LASTEXITCODE) { throw 'resource conversion failed' }
+          }
           go build -ldflags '-H windowsgui' -o setup\payload\gsw-tray.exe .\tray
           if ($LASTEXITCODE) { throw 'tray build failed' }
           go build -ldflags '-H windowsgui' -o ..\out\gsw-setup.exe .\setup

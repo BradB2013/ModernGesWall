@@ -1,5 +1,6 @@
 /* Process tracking, isolation inheritance, and protection of trusted processes. */
 #include "gsw.h"
+#include <bcrypt.h>
 
 /* documented access rights that the kernel headers leave out */
 #ifndef PROCESS_TERMINATE
@@ -98,6 +99,59 @@ done:
     return elevated;
 }
 
+/* What a hash rule says about this program. Reads the file only if some rule is about one
+   of exactly its size. PASSIVE_LEVEL. */
+static GSW_CLASS HashClass(PFILE_OBJECT file, PUNICODE_STRING name)
+{
+    static const WCHAR digits[] = L"0123456789abcdef";
+    LARGE_INTEGER size, offset = { 0 };
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE handle = NULL;
+    PFILE_OBJECT opened = NULL;
+    BCRYPT_ALG_HANDLE algorithm = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    UCHAR digest[32], *buffer = NULL;
+    WCHAR hex[64];
+    GSW_CLASS result = GSW_CLASS_DEFAULT;
+    BOOLEAN done = FALSE;
+    ULONG i;
+    const ULONG chunk = 64 * 1024;
+
+    if (!NT_SUCCESS(FsRtlGetFileSize(file, &size)) || size.HighPart || !PolicyHashWantsSize(size.LowPart))
+        return GSW_CLASS_DEFAULT;
+    InitializeObjectAttributes(&oa, name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    buffer = ExAllocatePool2(POOL_FLAG_PAGED, chunk, GSW_TAG);
+    if (buffer &&
+        NT_SUCCESS(FltCreateFileEx(gFilter, NULL, &handle, &opened, FILE_READ_DATA | SYNCHRONIZE, &oa, &io, NULL,
+            FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0, IO_IGNORE_SHARE_ACCESS_CHECK)) &&
+        NT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0)) &&
+        NT_SUCCESS(BCryptCreateHash(algorithm, &hash, NULL, 0, NULL, 0, 0))) {
+        while (offset.LowPart < size.LowPart) {
+            if (!NT_SUCCESS(ZwReadFile(handle, NULL, NULL, NULL, &io, buffer, chunk, &offset, NULL)) ||
+                !io.Information || !NT_SUCCESS(BCryptHashData(hash, buffer, (ULONG)io.Information, 0)))
+                break;
+            offset.LowPart += (ULONG)io.Information;
+        }
+        if (offset.LowPart == size.LowPart && NT_SUCCESS(BCryptFinishHash(hash, digest, sizeof(digest), 0))) {
+            for (i = 0; i < sizeof(digest); i++) {
+                hex[2 * i] = digits[digest[i] >> 4];
+                hex[2 * i + 1] = digits[digest[i] & 15];
+            }
+            result = PolicyHashClass(size.LowPart, hex, 64);
+            done = TRUE;
+        }
+    }
+    if (hash) BCryptDestroyHash(hash);
+    if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    if (opened) ObDereferenceObject(opened);
+    if (handle) FltClose(handle);
+    if (buffer) ExFreePoolWithTag(buffer, GSW_TAG);
+    /* it could be a file we were told to isolate and we cannot tell: isolate it */
+    return done ? result : GSW_CLASS_ISOLATE;
+}
+
 static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info)
 {
     BOOLEAN isolate, inherited, guarded = FALSE;
@@ -131,19 +185,28 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
         if (!(who & GSW_SPAWNED) && PolicyLeavesApp((ULONG)who, image ? &image->Name : NULL))
             who |= GSW_SPAWNED;
         if ((who & GSW_SPAWNED) && net && (LONG)net - 1 < gNetMode) net = 0;
-    } else if (level != GSW_LEVEL_MANUAL && cls != GSW_CLASS_NEVER) {
+    } else if (level != GSW_LEVEL_MANUAL) {
+        /* an exact file the policy knows by its hash, wherever it is and whatever its name */
+        GSW_CLASS known = image ? HashClass(info->FileObject, &image->Name) : GSW_CLASS_DEFAULT;
+        if (known == GSW_CLASS_ISOLATE) cls = GSW_CLASS_ISOLATE;
+        if (known == GSW_CLASS_NEVER) {
+            cls = GSW_CLASS_NEVER;
+            guarded = TRUE; /* still watched for untrusted libraries beside it */
+        }
+        if (cls == GSW_CLASS_NEVER) goto decided;
         isolate = cls == GSW_CLASS_ISOLATE ||
                   (level == GSW_LEVEL_ALL && info->FileObject &&
                    (FileIsLabeled(info->FileObject) ||
                     FileIsForeign(info->FileObject, image ? &image->Name : NULL)));
         /* downloaded but signed by Microsoft: allowed, unless it is a tool that runs other content */
-        if (!isolate && level == GSW_LEVEL_ALL && gTrustMicrosoft && info->FileObject &&
-            FileLabel(info->FileObject) == GSW_LABEL_MICROSOFT) {
+        if (!isolate && level == GSW_LEVEL_ALL && info->FileObject &&
+            LabelVerified(FileLabel(info->FileObject))) {
             if (info->ImageFileName && IsHostImage(info->ImageFileName)) isolate = TRUE;
             else guarded = TRUE;
         }
     }
 
+decided:
     if (isolate && ProcessIsElevated(process)) {
         /* say so: the tray offers to start it isolated, without administrator rights */
         if (image) {

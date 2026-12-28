@@ -211,6 +211,8 @@ var (
 	settings                                                 *dialog
 	levelButtons, netButtons                                 []uintptr
 	clipBox, winBox, redirectBox, msBox, originBox, popupBox uintptr
+	askBox, managedNote                                      uintptr
+	advancedControls                                         []uintptr
 	levelValues                                              = []string{"manual", "listed", "all"}
 	netValues                                                = []string{"all", "internet", "none"}
 )
@@ -218,12 +220,26 @@ var (
 func settingsClick(id uintptr) {
 	switch id {
 	case 1:
-		p := loadPolicy()
-		p.Level = chosen(levelButtons, levelValues, "all")
-		p.Net = chosen(netButtons, netValues, "internet")
-		p.Clipboard, p.Windows, p.Redirect = checked(clipBox), checked(winBox), checked(redirectBox)
-		p.TrustMicrosoft = checked(msBox)
-		p.Origins, p.Quiet = checked(originBox), !checked(popupBox)
+		p, m := loadPolicy(), managed()
+		// what Group Policy sets is shown but not written into the user's file
+		if m.Level == nil {
+			p.Level = chosen(levelButtons, levelValues, "all")
+		}
+		if m.Net == nil {
+			p.Net = chosen(netButtons, netValues, "internet")
+		}
+		keep := func(to *bool, box uintptr, set *uint32, inverted bool) {
+			if set == nil {
+				*to = checked(box) != inverted
+			}
+		}
+		keep(&p.Clipboard, clipBox, m.Clipboard, false)
+		keep(&p.Windows, winBox, m.Windows, false)
+		keep(&p.Redirect, redirectBox, m.Redirect, false)
+		keep(&p.TrustMicrosoft, msBox, m.TrustMicrosoft, false)
+		keep(&p.Origins, originBox, m.Origins, false)
+		keep(&p.Quiet, popupBox, m.Popups, true)
+		p.NoAsk = !checked(askBox)
 		if savePolicy(p) {
 			win.Box("Settings saved.", win.IconInf)
 		}
@@ -242,34 +258,42 @@ func settingsClick(id uintptr) {
 
 func showSettings() {
 	if settings == nil {
-		d := newDialog("GSW Settings", 500, 400)
+		d := newDialog("Settings", pageWidth, pageHeight)
 		d.click = settingsClick
-		d.add("STATIC", "Security level", 0, 10, 10, 300, 20, 0)
+		advanced := func(c uintptr) uintptr {
+			advancedControls = append(advancedControls, c)
+			return c
+		}
+		d.add("STATIC", "Security level", 0, 16, 8, 300, 20, 0)
 		for i, label := range []string{"Manual: isolate only what I run isolated",
-			"Listed: also isolate listed applications", "Full: also isolate untrusted programs"} {
+			"Listed: also isolate listed applications", "Full: also isolate untrusted programs (recommended)"} {
 			style := uintptr(9)
 			if i == 0 {
 				style |= 0x20000
 			}
-			levelButtons = append(levelButtons, d.add("BUTTON", label, style, 20, uintptr(32+24*i), 460, 22, uintptr(10+i)))
+			levelButtons = append(levelButtons, d.add("BUTTON", label, style, 26, uintptr(30+24*i), 460, 22, uintptr(10+i)))
 		}
-		d.add("STATIC", "Network for isolated programs", 0, 10, 114, 300, 20, 0)
-		netButtons = radios(d, []string{"Allow all", "Internet only", "Block all"}, []uintptr{110, 140, 110}, 20, 136, 20)
-		clipBox = d.add("BUTTON", "Block the clipboard", 3|0x20000, 10, 176, 460, 22, 30)
-		winBox = d.add("BUTTON", "Block access to other programs' windows", 3, 10, 202, 460, 22, 31)
-		redirectBox = d.add("BUTTON", "Redirect file changes to private copies (experimental)", 3, 10, 228, 460, 22, 32)
-		msBox = d.add("BUTTON", "Trust Microsoft-signed downloads (script tools and browsers stay isolated)", 3, 10, 254, 600, 22, 33)
-		originBox = d.add("BUTTON", "Treat internet downloads and USB or network programs as untrusted", 3, 10, 280, 600, 22, 34)
-		popupBox = d.add("BUTTON", "Show popup notifications (history is always kept)", 3, 10, 306, 600, 22, 35)
-		d.add("BUTTON", "Export policy...", 0, 10, 390, 150, 30, 5)
-		d.add("BUTTON", "Import policy...", 0, 170, 390, 160, 30, 6)
-		d.add("BUTTON", "Policy editor...", 0, 10, 344, 150, 30, 3)
-		d.add("BUTTON", "Redirected files...", 0, 170, 344, 160, 30, 4)
-		d.add("BUTTON", "Save and apply", 0, 260, 460, 130, 30, 1)
-		d.add("BUTTON", "Undo changes", 0, 400, 460, 90, 30, 2)
+		popupBox = d.add("BUTTON", "Show popup notifications (history is always kept)", 3|0x20000, 16, 110, 600, 22, 35)
+		askBox = d.add("BUTTON", "Ask to start a program isolated when it has been stopped", 3, 16, 136, 600, 22, 36)
+		advanced(d.add("STATIC", "Advanced", 0, 16, 176, 300, 20, 0))
+		advanced(d.add("STATIC", "Network for isolated programs", 0, 16, 200, 300, 20, 0))
+		netButtons = radios(d, []string{"Allow all", "Internet only", "Block all"}, []uintptr{110, 140, 110}, 26, 222, 20)
+		for _, b := range netButtons {
+			advanced(b)
+		}
+		clipBox = advanced(d.add("BUTTON", "Block the clipboard", 3|0x20000, 16, 256, 600, 22, 30))
+		winBox = advanced(d.add("BUTTON", "Block access to other programs' windows", 3, 16, 282, 600, 22, 31))
+		redirectBox = advanced(d.add("BUTTON", "Redirect file changes to private copies (experimental)", 3, 16, 308, 600, 22, 32))
+		msBox = advanced(d.add("BUTTON", "Trust Microsoft-signed downloads (script tools and browsers stay isolated)", 3, 16, 334, 600, 22, 33))
+		originBox = advanced(d.add("BUTTON", "Treat internet downloads and USB or network programs as untrusted", 3, 16, 360, 600, 22, 34))
+		advanced(d.add("BUTTON", "Export policy...", 0, 16, 396, 150, 30, 5))
+		advanced(d.add("BUTTON", "Import policy...", 0, 176, 396, 150, 30, 6))
+		managedNote = d.add("STATIC", "", 0, 16, 450, 760, 20, 0)
+		d.add("BUTTON", "Save and apply", 0, 16, 500, 150, 30, 1)
+		d.add("BUTTON", "Undo changes", 0, 176, 500, 150, 30, 2)
 		settings = d
 	}
-	p := loadPolicy()
+	p, m := effective(), managed()
 	choose(levelButtons, levelValues, p.Level)
 	choose(netButtons, netValues, p.Net)
 	check(clipBox, p.Clipboard)
@@ -278,7 +302,42 @@ func showSettings() {
 	check(msBox, p.TrustMicrosoft)
 	check(originBox, p.Origins)
 	check(popupBox, !p.Quiet)
+	check(askBox, !p.NoAsk)
+	locked := false
+	lock := func(set *uint32, controls ...uintptr) {
+		enable := uintptr(1)
+		if set != nil {
+			enable, locked = 0, true
+		}
+		for _, c := range controls {
+			enableWindow.Call(c, enable)
+		}
+	}
+	lock(m.Level, levelButtons...)
+	lock(m.Net, netButtons...)
+	lock(m.Clipboard, clipBox)
+	lock(m.Windows, winBox)
+	lock(m.Redirect, redirectBox)
+	lock(m.TrustMicrosoft, msBox)
+	lock(m.Origins, originBox)
+	lock(m.Popups, popupBox)
+	note := ""
+	if locked {
+		note = "Greyed-out settings are managed by Group Policy."
+	}
+	setText(managedNote, note)
+	showAdvancedSettings()
 	settings.show()
+}
+
+func showAdvancedSettings() {
+	visible := uintptr(0)
+	if advancedOn() {
+		visible = 5
+	}
+	for _, c := range advancedControls {
+		showWindow.Call(c, visible)
+	}
 }
 
 // ---- policy editor ----
@@ -542,7 +601,8 @@ func showRedirected() {
 
 const eaName = "$Kernel.GSW.Untrusted"
 
-// labelValue is 0 (trusted), 1 (from an isolated program), 2 (verified Microsoft) or 3 (by hand).
+// labelValue is 0 (trusted), 1 (from an isolated program), 2 (verified Microsoft), 3 (by hand)
+// or 4 (verified as from a trusted publisher).
 func labelValue(path string) byte {
 	if !strings.HasPrefix(path, `\\`) {
 		path = `\\?\` + path
@@ -570,7 +630,11 @@ func labelValue(path string) byte {
 // hasLabel reports whether the file counts as untrusted.
 func hasLabel(path string) bool {
 	v := labelValue(path)
-	return v != 0 && !(v == 2 && loadPolicy().TrustMicrosoft)
+	if v != 2 && v != 4 {
+		return v != 0
+	}
+	p := effective()
+	return !(v == 2 && p.TrustMicrosoft) && !(v == 4 && len(p.Publishers) > 0)
 }
 
 var (

@@ -19,6 +19,8 @@ static HANDLE gPort;
 static void Die(const wchar_t *what, unsigned long code)
 { fwprintf(stderr, L"%ls failed (0x%08lx)\n", what, code); exit(1); }
 
+static BOOL Managed(const wchar_t *name, DWORD *value);
+
 static void Send(void *in, DWORD inLen, void *out, DWORD outLen)
 {
     DWORD got = 0;
@@ -105,8 +107,23 @@ static GSW_RULE *AddRule(GSW_POLICY_MSG *msg, unsigned int kind, unsigned int cl
     return r;
 }
 
-/* Lines: "<verb> <value>", "app <always|never|normal> <program>" ... "end", # comments. */
-static void Apply(const wchar_t *file)
+#define POLICY_KEY L"SOFTWARE\\Policies\\GSW"
+
+/* A value set by Group Policy (or an administrator) under HKLM\SOFTWARE\Policies\GSW. */
+static BOOL Managed(const wchar_t *name, DWORD *value)
+{
+    DWORD size = sizeof(*value);
+    return RegGetValue(HKEY_LOCAL_MACHINE, POLICY_KEY, name, RRF_RT_REG_DWORD, NULL, value, &size) == ERROR_SUCCESS;
+}
+
+typedef struct {
+    GSW_POLICY_MSG *msg;
+    unsigned int app, apps;
+    GSW_RULE *program; /* rule of the app block being read */
+} PARSE;
+
+/* One policy line. FALSE if it is not understood. */
+static BOOL PolicyLine(PARSE *s, wchar_t *line)
 {
     static const struct { const wchar_t *verb; GSW_KIND kind; GSW_CLASS cls; } verbs[] = {
         { L"writable", GSW_KIND_FILE, GSW_CLASS_WRITABLE }, { L"readonly", GSW_KIND_FILE, GSW_CLASS_READONLY },
@@ -115,89 +132,155 @@ static void Apply(const wchar_t *file)
         { L"reg-writable", GSW_KIND_REG, GSW_CLASS_WRITABLE }, { L"reg-readonly", GSW_KIND_REG, GSW_CLASS_READONLY },
         { L"reg-secret", GSW_KIND_REG, GSW_CLASS_SECRET },
     };
+    GSW_POLICY_MSG *msg = s->msg;
+    wchar_t nt[1024];
+    wchar_t *verb = line, *arg;
+    size_t i, len;
+
+    line[wcscspn(line, L"\r\n")] = 0;
+    while (*verb == L' ' || *verb == L'\t') verb++;
+    if (!*verb || *verb == L'#') return TRUE;
+    arg = verb + wcscspn(verb, L" \t");
+    if (*arg) *arg++ = 0;
+    while (*arg == L' ' || *arg == L'\t') arg++;
+    for (len = wcslen(arg); len && (arg[len - 1] == L' ' || arg[len - 1] == L'\t'); ) arg[--len] = 0;
+
+    /* enforced by user-mode job limits, not by the driver */
+    if (!wcscmp(verb, L"clipboard") || !wcscmp(verb, L"windows"))
+        return !wcscmp(arg, L"block") || !wcscmp(arg, L"allow");
+    if (!wcscmp(verb, L"ui")) {
+        if (!s->program || (wcscmp(arg, L"block") && wcscmp(arg, L"allow"))) return FALSE;
+        if (!wcscmp(arg, L"allow")) s->program->Net |= GSW_PROGRAM_BROWSER;
+    } else if (!wcscmp(verb, L"level")) {
+        if (!wcscmp(arg, L"manual")) msg->Level = GSW_LEVEL_MANUAL;
+        else if (!wcscmp(arg, L"listed")) msg->Level = GSW_LEVEL_LISTED;
+        else if (!wcscmp(arg, L"all")) msg->Level = GSW_LEVEL_ALL;
+        else return FALSE;
+    } else if (!wcscmp(verb, L"untrusted-origins")) {
+        if (!wcscmp(arg, L"on")) msg->Origins = 1;
+        else if (!wcscmp(arg, L"off")) msg->Origins = 0;
+        else return FALSE;
+    } else if (!wcscmp(verb, L"popups") || !wcscmp(verb, L"ask")) {
+        return !wcscmp(arg, L"on") || !wcscmp(arg, L"off"); /* used by the tray only */
+    } else if (!wcscmp(verb, L"trust-microsoft")) {
+        if (!wcscmp(arg, L"on")) msg->TrustMicrosoft = 1;
+        else if (!wcscmp(arg, L"off")) msg->TrustMicrosoft = 0;
+        else return FALSE;
+    } else if (!wcscmp(verb, L"trust-publisher")) {
+        if (s->program || !*arg) return FALSE;
+        msg->Publishers = 1;
+    } else if (!wcscmp(verb, L"hash")) {
+        /* hash <always|never> <sha256> <size> <name for people> */
+        wchar_t mode[8], hex[80], *end;
+        unsigned long long size;
+        int used = 0;
+        GSW_RULE *r;
+        if (s->program || swscanf_s(arg, L"%7ls %79ls %n", mode, 8, hex, 80, &used) != 2 || wcslen(hex) != 64 ||
+            wcsspn(hex, L"0123456789abcdefABCDEF") != 64 || (wcscmp(mode, L"always") && wcscmp(mode, L"never")))
+            return FALSE;
+        size = _wcstoui64(arg + used, &end, 10);
+        if (end == arg + used || !size || size > 0xFFFFFFFFull) return FALSE;
+        r = AddRule(msg, GSW_KIND_HASH, wcscmp(mode, L"never") ? GSW_CLASS_ISOLATE : GSW_CLASS_NEVER,
+                    (unsigned int)size, hex, 64);
+        return r != NULL;
+    } else if (!wcscmp(verb, L"redirect")) {
+        if (!wcscmp(arg, L"on")) msg->Redirect = 1;
+        else if (!wcscmp(arg, L"off")) msg->Redirect = 0;
+        else return FALSE;
+    } else if (!wcscmp(verb, L"net")) {
+        int mode = NetMode(arg);
+        if (mode < 0) return FALSE;
+        if (s->program) s->program->Net = (s->program->Net & GSW_PROGRAM_BROWSER) | ((unsigned int)mode + 1);
+        else msg->NetMode = (unsigned int)mode;
+    } else if (!wcscmp(verb, L"app")) {
+        wchar_t *path = arg + wcscspn(arg, L" \t");
+        GSW_CLASS cls;
+        if (s->program || !*path || s->apps == GSW_MAX_APPS) return FALSE;
+        *path++ = 0;
+        while (*path == L' ' || *path == L'\t') path++;
+        if (!wcscmp(arg, L"always")) cls = GSW_CLASS_ISOLATE;
+        else if (!wcscmp(arg, L"never")) cls = GSW_CLASS_NEVER;
+        else if (!wcscmp(arg, L"normal")) cls = GSW_CLASS_DEFAULT;
+        else return FALSE;
+        s->apps++;
+        len = KernelPath(GSW_KIND_PROGRAM, path, nt, 1024);
+        s->app = AppId(nt, len);
+        s->program = AddRule(msg, GSW_KIND_PROGRAM, cls, s->app, nt, len);
+        return s->program != NULL;
+    } else if (!wcscmp(verb, L"end")) {
+        if (!s->program) return FALSE;
+        s->program = NULL;
+        s->app = 0;
+    } else {
+        for (i = 0; i < ARRAYSIZE(verbs) && wcscmp(verb, verbs[i].verb); i++) ;
+        if (i == ARRAYSIZE(verbs) || (s->program && verbs[i].kind == GSW_KIND_PROGRAM)) return FALSE;
+        len = KernelPath(verbs[i].kind, arg, nt, 1024);
+        return AddRule(msg, verbs[i].kind, verbs[i].cls, s->app, nt, len) != NULL;
+    }
+    return TRUE;
+}
+
+/* Calls use for each line listed under Policies\GSW\Rules. */
+static void ManagedRules(void (*use)(wchar_t *line, void *context), void *context)
+{
+    HKEY key;
+    DWORD i;
+    if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, POLICY_KEY L"\\Rules", 0, KEY_READ, &key) != ERROR_SUCCESS) return;
+    for (i = 0; i < 1000; i++) {
+        wchar_t name[256], data[1024] = { 0 };
+        DWORD nameLen = 256, size = sizeof(data) - sizeof(wchar_t), type = 0;
+        LSTATUS r = RegEnumValue(key, i, name, &nameLen, NULL, &type, (BYTE *)data, &size);
+        if (r == ERROR_NO_MORE_ITEMS) break;
+        if (r == ERROR_SUCCESS && type == REG_SZ) use(data, context);
+    }
+    RegCloseKey(key);
+}
+
+static void ManagedRule(wchar_t *line, void *context)
+{
+    PARSE *s = context;
+    wchar_t copy[1024];
+    wcscpy_s(copy, 1024, line);
+    /* single rules only; a bad one is reported and skipped, so it cannot stop protection */
+    if (!_wcsnicmp(line, L"app ", 4) || !PolicyLine(s, line))
+        fwprintf(stderr, L"warning: Group Policy rule not understood: %ls\n", copy);
+}
+
+/* Group Policy wins over policy.txt. */
+static void ApplyManaged(PARSE *s)
+{
+    DWORD v;
+    ManagedRules(ManagedRule, s);
+    if (Managed(L"Level", &v) && v <= GSW_LEVEL_ALL) s->msg->Level = v;
+    if (Managed(L"Network", &v) && v <= GSW_NET_NONE) s->msg->NetMode = v;
+    if (Managed(L"Redirect", &v)) s->msg->Redirect = v != 0;
+    if (Managed(L"TrustMicrosoft", &v)) s->msg->TrustMicrosoft = v != 0;
+    if (Managed(L"UntrustedOrigins", &v)) s->msg->Origins = v != 0;
+}
+
+/* Lines: "<verb> <value>", "app <always|never|normal> <program>" ... "end", # comments. */
+static void Apply(const wchar_t *file)
+{
     size_t size = FIELD_OFFSET(GSW_POLICY_MSG, Rules) + GSW_MAX_RULES * sizeof(GSW_RULE);
     GSW_POLICY_MSG *msg = calloc(1, size);
     wchar_t line[1024], nt[1024], store[MAX_PATH];
+    PARSE s = { 0 };
     FILE *f;
     int number = 0;
-    unsigned int app = 0, apps = 0;
-    GSW_RULE *program = NULL; /* rule of the app block being read */
 
     if (!msg || _wfopen_s(&f, file, L"rt, ccs=UTF-8")) Die(L"opening policy", GetLastError());
     msg->Header.Command = GSW_CMD_SET_POLICY;
     msg->NetMode = GSW_NET_INTERNET;
     msg->Level = GSW_LEVEL_ALL;
+    s.msg = msg;
 
     while (fgetws(line, 1024, f)) {
-        wchar_t *verb = line, *arg;
-        size_t i, len;
         number++;
-        line[wcscspn(line, L"\r\n")] = 0;
-        while (*verb == L' ' || *verb == L'\t') verb++;
-        if (!*verb || *verb == L'#') continue;
-        arg = verb + wcscspn(verb, L" \t");
-        if (*arg) *arg++ = 0;
-        while (*arg == L' ' || *arg == L'\t') arg++;
-        for (len = wcslen(arg); len && (arg[len - 1] == L' ' || arg[len - 1] == L'\t'); ) arg[--len] = 0;
-
-        /* enforced by user-mode job limits, not by the driver */
-        if (!wcscmp(verb, L"clipboard") || !wcscmp(verb, L"windows")) {
-            if (wcscmp(arg, L"block") && wcscmp(arg, L"allow")) goto bad;
-        } else if (!wcscmp(verb, L"ui")) {
-            if (!program || (wcscmp(arg, L"block") && wcscmp(arg, L"allow"))) goto bad;
-            if (!wcscmp(arg, L"allow")) program->Net |= GSW_PROGRAM_BROWSER;
-        } else if (!wcscmp(verb, L"level")) {
-            if (!wcscmp(arg, L"manual")) msg->Level = GSW_LEVEL_MANUAL;
-            else if (!wcscmp(arg, L"listed")) msg->Level = GSW_LEVEL_LISTED;
-            else if (!wcscmp(arg, L"all")) msg->Level = GSW_LEVEL_ALL;
-            else goto bad;
-        } else if (!wcscmp(verb, L"untrusted-origins")) {
-            if (!wcscmp(arg, L"on")) msg->Origins = 1;
-            else if (!wcscmp(arg, L"off")) msg->Origins = 0;
-            else goto bad;
-        } else if (!wcscmp(verb, L"popups")) {
-            if (wcscmp(arg, L"on") && wcscmp(arg, L"off")) goto bad; /* used by the tray only */
-        } else if (!wcscmp(verb, L"trust-microsoft")) {
-            if (!wcscmp(arg, L"on")) msg->TrustMicrosoft = 1;
-            else if (!wcscmp(arg, L"off")) msg->TrustMicrosoft = 0;
-            else goto bad;
-        } else if (!wcscmp(verb, L"redirect")) {
-            if (!wcscmp(arg, L"on")) msg->Redirect = 1;
-            else if (!wcscmp(arg, L"off")) msg->Redirect = 0;
-            else goto bad;
-        } else if (!wcscmp(verb, L"net")) {
-            int mode = NetMode(arg);
-            if (mode < 0) goto bad;
-            if (program) program->Net = (program->Net & GSW_PROGRAM_BROWSER) | ((unsigned int)mode + 1);
-            else msg->NetMode = (unsigned int)mode;
-        } else if (!wcscmp(verb, L"app")) {
-            wchar_t *path = arg + wcscspn(arg, L" \t");
-            GSW_CLASS cls;
-            if (program || !*path || apps == GSW_MAX_APPS) goto bad;
-            *path++ = 0;
-            while (*path == L' ' || *path == L'\t') path++;
-            if (!wcscmp(arg, L"always")) cls = GSW_CLASS_ISOLATE;
-            else if (!wcscmp(arg, L"never")) cls = GSW_CLASS_NEVER;
-            else if (!wcscmp(arg, L"normal")) cls = GSW_CLASS_DEFAULT;
-            else goto bad;
-            apps++;
-            len = KernelPath(GSW_KIND_PROGRAM, path, nt, 1024);
-            app = AppId(nt, len);
-            program = AddRule(msg, GSW_KIND_PROGRAM, cls, app, nt, len);
-            if (!program) goto bad;
-        } else if (!wcscmp(verb, L"end")) {
-            if (!program) goto bad;
-            program = NULL;
-            app = 0;
-        } else {
-            for (i = 0; i < ARRAYSIZE(verbs) && wcscmp(verb, verbs[i].verb); i++) ;
-            if (i == ARRAYSIZE(verbs) || (program && verbs[i].kind == GSW_KIND_PROGRAM)) goto bad;
-            len = KernelPath(verbs[i].kind, arg, nt, 1024);
-            if (!AddRule(msg, verbs[i].kind, verbs[i].cls, app, nt, len)) goto bad;
-        }
+        if (!PolicyLine(&s, line)) goto bad;
     }
-    if (program) goto bad;
+    if (s.program) goto bad;
     fclose(f);
+    ApplyManaged(&s);
 
     /* the store for redirected files lives in the user's own profile */
     if (ExpandEnvironmentStrings(L"%LOCALAPPDATA%\\GswRedirect", store, MAX_PATH)) {
@@ -258,6 +341,15 @@ static DWORD UiLimits(const wchar_t *program, BOOL *exempt)
         }
     }
     fclose(f);
+    {
+        DWORD v;
+        if (Managed(L"BlockClipboard", &v))
+            clip = v ? JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD : 0;
+        if (Managed(L"BlockWindows", &v))
+            wins = v ? JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+                       JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_GLOBALATOMS |
+                       JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS : 0;
+    }
     return clip | wins;
 }
 
@@ -526,16 +618,15 @@ static void Log(void)
     wprintf(L"%u denials since load\n", r.Total);
 }
 
-/* A valid embedded signature whose chain ends at a Microsoft root and whose signer is
-   Microsoft itself (the same roots also sign other vendors' drivers). */
-static BOOL SignedByMicrosoft(HANDLE file, const wchar_t *path)
+/* The name of whoever signed the file, if the signature is valid and chains to a root
+   this computer trusts. *microsoft says whether that root is Microsoft's own. */
+static BOOL Signer(HANDLE file, const wchar_t *path, wchar_t *name, DWORD chars, BOOL *microsoft)
 {
-    static const wchar_t *signers[] = { L"Microsoft Corporation", L"Microsoft Windows",
-                                        L"Microsoft Windows Publisher" };
     WINTRUST_FILE_INFO info = { sizeof(info), path, file, NULL };
     WINTRUST_DATA data = { sizeof(data) };
     GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     BOOL ok = FALSE;
+    *microsoft = FALSE;
     data.dwUIChoice = WTD_UI_NONE;
     data.fdwRevocationChecks = WTD_REVOKE_NONE;
     data.dwUnionChoice = WTD_CHOICE_FILE;
@@ -548,34 +639,97 @@ static BOOL SignedByMicrosoft(HANDLE file, const wchar_t *path)
         CRYPT_PROVIDER_CERT *cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : NULL;
         CERT_CHAIN_POLICY_PARA para = { sizeof(para) };
         CERT_CHAIN_POLICY_STATUS status = { sizeof(status) };
-        wchar_t name[256];
-        size_t i;
-        if (cert && CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, signer->pChainContext,
-                                                     &para, &status) && !status.dwError &&
-            CertGetNameString(cert->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, name, 256) > 1)
-            for (i = 0; i < ARRAYSIZE(signers); i++)
-                if (!wcscmp(name, signers[i])) ok = TRUE;
+        if (cert && CertGetNameString(cert->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, name, chars) > 1) {
+            ok = TRUE;
+            *microsoft = CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, signer->pChainContext,
+                                                          &para, &status) && !status.dwError;
+        }
     }
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &data);
     return ok;
 }
 
-/* Exit 0 if the file was marked as verified, 2 if it is not Microsoft's. */
-static int TrustMicrosoft(const wchar_t *path)
+typedef struct { const wchar_t *name; BOOL listed; } PUBLISHER;
+
+static void MatchPublisher(wchar_t *line, void *context)
 {
-    GSW_LABEL_MSG m = { { GSW_CMD_SET_LABEL } };
-    DWORD n, got;
-    HRESULT hr;
-    /* writing and deleting are refused while we hold this, so what we check is what we mark */
-    HANDLE file = CreateFile(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                             FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    PUBLISHER *p = context;
+    size_t len;
+    line[wcscspn(line, L"\r\n")] = 0;
+    while (*line == L' ' || *line == L'\t') line++;
+    if (wcsncmp(line, L"trust-publisher ", 16)) return;
+    for (line += 16; *line == L' '; line++) ;
+    for (len = wcslen(line); len && (line[len - 1] == L' ' || line[len - 1] == L'\t'); ) line[--len] = 0;
+    if (!wcscmp(line, p->name)) p->listed = TRUE;
+}
+
+/* named by Group Policy or by policy.txt beside this program */
+static BOOL PublisherListed(const wchar_t *name, DWORD *microsoftSetting)
+{
+    PUBLISHER p = { name, FALSE };
+    wchar_t path[MAX_PATH], line[1024], *slash;
+    FILE *f;
+    DWORD n = GetModuleFileName(NULL, path, MAX_PATH), v;
+    *microsoftSetting = 0;
+    ManagedRules(MatchPublisher, &p);
+    if (n && n < MAX_PATH && (slash = wcsrchr(path, L'\\')) != NULL &&
+        !wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"policy.txt") &&
+        !_wfopen_s(&f, path, L"rt, ccs=UTF-8")) {
+        while (fgetws(line, 1024, f)) {
+            if (!wcsncmp(line, L"trust-microsoft on", 18)) *microsoftSetting = 1;
+            if (!wcsncmp(line, L"trust-microsoft off", 19)) *microsoftSetting = 0;
+            MatchPublisher(line, &p);
+        }
+        fclose(f);
+    }
+    if (Managed(L"TrustMicrosoft", &v)) *microsoftSetting = v != 0;
+    return p.listed;
+}
+
+/* writing and deleting are refused while we hold this, so what we check is what we mark */
+static HANDLE OpenToCheck(const wchar_t *path)
+{
+    return CreateFile(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+}
+
+/* prints the signer's name, for adding it to the trusted publishers */
+static int PrintSigner(const wchar_t *path)
+{
+    wchar_t name[256];
+    char utf8[1024];
+    BOOL microsoft;
+    HANDLE file = OpenToCheck(path);
     if (file == INVALID_HANDLE_VALUE) return 1;
-    if (!SignedByMicrosoft(file, path)) { CloseHandle(file); return 2; }
+    if (!Signer(file, path, name, 256, &microsoft)) { CloseHandle(file); return 2; }
+    CloseHandle(file);
+    if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8, sizeof(utf8), NULL, NULL)) return 1;
+    printf("%s\n", utf8);
+    return 0;
+}
+
+/* Exit 0 if the file was marked as verified, 2 if nothing in the policy trusts its signer. */
+static int TrustSigned(const wchar_t *path)
+{
+    static const wchar_t *microsofts[] = { L"Microsoft Corporation", L"Microsoft Windows",
+                                           L"Microsoft Windows Publisher" };
+    GSW_LABEL_MSG m = { { GSW_CMD_SET_LABEL } };
+    wchar_t name[256];
+    DWORD n, got, setting = 0;
+    BOOL microsoft;
+    HRESULT hr;
+    size_t i;
+    HANDLE file = OpenToCheck(path);
+    if (file == INVALID_HANDLE_VALUE) return 1;
+    if (!Signer(file, path, name, 256, &microsoft)) { CloseHandle(file); return 2; }
+    if (PublisherListed(name, &setting)) m.Untrusted = 4;
+    /* the same roots also sign other vendors' drivers, so the name must be Microsoft's too */
+    for (i = 0; microsoft && setting && i < ARRAYSIZE(microsofts); i++)
+        if (!wcscmp(name, microsofts[i])) m.Untrusted = 2;
+    if (!m.Untrusted) { CloseHandle(file); return 2; }
     n = GetFinalPathNameByHandle(file, m.Path, ARRAYSIZE(m.Path), VOLUME_NAME_NT);
     if (!n || n >= ARRAYSIZE(m.Path)) { CloseHandle(file); return 1; }
     m.Length = n;
-    m.Untrusted = 2;
     hr = FilterSendMessage(gPort, &m, sizeof(m), NULL, 0, &got);
     CloseHandle(file);
     return FAILED(hr) ? 1 : 0;
@@ -586,6 +740,7 @@ int wmain(int argc, wchar_t **argv)
     HRESULT hr;
     if (argc < 2) goto usage;
     if (!wcscmp(argv[1], L"token-test") && argc == 3) { TokenTest(_wtoi(argv[2])); return 0; }
+    if (!wcscmp(argv[1], L"signer") && argc == 3) return PrintSigner(argv[2]);
     hr = FilterConnectCommunicationPort(GSW_PORT_NAME, 0, NULL, 0, NULL, &gPort);
     if (FAILED(hr)) {
         fwprintf(stderr, L"Protection is not running. Choose Start protection. (0x%08lx)\n", (unsigned long)hr);
@@ -597,7 +752,7 @@ int wmain(int argc, wchar_t **argv)
     else if (!wcscmp(argv[1], L"isolate") && argc == 3) Isolate(wcstoul(argv[2], NULL, 10));
     else if (!wcscmp(argv[1], L"log") && argc == 2) Log();
     else if (!wcscmp(argv[1], L"diag") && argc >= 3) Diag(argc - 2, argv + 2);
-    else if (!wcscmp(argv[1], L"trust-microsoft") && argc == 3) return TrustMicrosoft(argv[2]);
+    else if (!wcscmp(argv[1], L"trust-signed") && argc == 3) return TrustSigned(argv[2]);
     else goto usage;
     CloseHandle(gPort);
     return 0;

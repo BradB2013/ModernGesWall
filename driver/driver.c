@@ -5,6 +5,7 @@ PFLT_FILTER gFilter;
 volatile LONG gNetMode = GSW_NET_INTERNET;
 volatile LONG gLevel = GSW_LEVEL_ALL;
 volatile LONG gTrustMicrosoft = 0;
+volatile LONG gPublishers = 0;
 volatile LONG gOrigins = 0;
 volatile LONG gDiag = 0;
 
@@ -250,6 +251,28 @@ BOOLEAN PolicyLeavesApp(ULONG app, PCUNICODE_STRING image)
 
 BOOLEAN PolicyRedirectAll(void) { return gRedirectAll; }
 
+BOOLEAN PolicyHashWantsSize(ULONG size)
+{
+    BOOLEAN r;
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&gPolicyLock);
+    r = GswHashWantsSize(gRules, gRuleCount, size) != 0;
+    ExReleasePushLockShared(&gPolicyLock);
+    KeLeaveCriticalRegion();
+    return r;
+}
+
+GSW_CLASS PolicyHashClass(ULONG size, PCWSTR hex, unsigned int length)
+{
+    GSW_CLASS c;
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared(&gPolicyLock);
+    c = GswHashClass(gRules, gRuleCount, size, hex, length);
+    ExReleasePushLockShared(&gPolicyLock);
+    KeLeaveCriticalRegion();
+    return c;
+}
+
 BOOLEAN PolicyRedirectRoot(PUNICODE_STRING out)
 {
     BOOLEAN ok = FALSE;
@@ -349,6 +372,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     InterlockedExchange(&gNetMode, (LONG)msg->NetMode);
     InterlockedExchange(&gLevel, (LONG)msg->Level);
     InterlockedExchange(&gTrustMicrosoft, msg->TrustMicrosoft != 0);
+    InterlockedExchange(&gPublishers, msg->Publishers != 0);
     InterlockedExchange(&gOrigins, msg->Origins != 0);
     InterlockedExchange(&gDiag, 0);
     ProcRefreshNet(ids, nets, apps);
@@ -409,7 +433,7 @@ static NTSTATUS OnMessage(PVOID cookie, PVOID in, ULONG inLen, PVOID out, ULONG 
             if (m->Length == 0 || m->Length >= GSW_LABEL_PATH) break;
             path.Buffer = m->Path;
             path.Length = path.MaximumLength = (USHORT)(m->Length * sizeof(WCHAR));
-            if (m->Untrusted > GSW_LABEL_BY_USER) break;
+            if (m->Untrusted > GSW_LABEL_PUBLISHER) break;
             status = FileSetLabel(&path, (UCHAR)m->Untrusted);
         }
         break;

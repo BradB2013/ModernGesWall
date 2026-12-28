@@ -1,7 +1,7 @@
 //go:build windows
 
-// With "Trust Microsoft-signed downloads" on, verify new downloads and mark those
-// that really are Microsoft's. The driver still isolates script tools and browsers.
+// When the policy trusts Microsoft or other publishers, verify new downloads and mark those
+// really signed by them. The driver still isolates script tools and browsers.
 package main
 
 import (
@@ -17,11 +17,16 @@ import (
 
 func watchDownloads() {
 	seen := map[string]time.Time{} // files already checked, by modification time
+	trusting := ""
 	for {
 		time.Sleep(2 * time.Second)
-		p := loadPolicy()
-		if !p.TrustMicrosoft {
+		p := effective()
+		if !p.TrustMicrosoft && len(p.Publishers) == 0 {
 			continue
+		}
+		// a changed list of who is trusted means looking at every file again
+		if now := fmt.Sprint(p.TrustMicrosoft, p.Publishers); now != trusting {
+			trusting, seen = now, map[string]time.Time{}
 		}
 		folders := append([]string{filepath.Join(os.Getenv("USERPROFILE"), "Downloads")}, writableFolders()...)
 		count := 0
@@ -41,11 +46,11 @@ func watchDownloads() {
 				if v := labelValue(path); v != 1 && !(v == 0 && p.Origins && fromInternet(path)) {
 					return nil
 				}
-				c := exec.Command(filepath.Join(dir, "gswctl.exe"), "trust-microsoft", path)
+				c := exec.Command(filepath.Join(dir, "gswctl.exe"), "trust-signed", path)
 				c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 				err = c.Run()
 				if err == nil {
-					note(fmt.Sprintf("Microsoft signature verified, trusted: %q", path))
+					note(fmt.Sprintf("signature verified, trusted: %q", path))
 				}
 				// remember the answer; try again later if the file was still being written
 				if exit, ok := err.(*exec.ExitError); err == nil || ok && exit.ExitCode() == 2 {

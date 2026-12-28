@@ -41,7 +41,7 @@ var (
 )
 
 func uiLimits() uint32 {
-	p := loadPolicy()
+	p := effective()
 	var limits uint32
 	if p.Clipboard {
 		limits |= uiClipboard
@@ -129,7 +129,7 @@ func restrictNew() {
 	var p *policy.Policy
 	for i, pid := range isolatedPids() {
 		if i == 0 {
-			limits, p = uiLimits(), loadPolicy()
+			limits, p = uiLimits(), effective()
 		}
 		live[pid] = true
 		if handled[pid] || limits == 0 || leaveAlone(pid, p) {

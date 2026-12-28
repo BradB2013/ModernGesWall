@@ -57,9 +57,23 @@ Edge, Chrome and Firefox; "Allow this..." on a History line; policy import and e
 commands to mark files trusted or untrusted; an option to treat internet downloads and USB or
 network programs as untrusted; popups on or off.
 
+**Trust rules**: trust a publisher (new downloads signed by them run unisolated; script tools and
+browsers stay isolated) or name one exact program by SHA-256, to always isolate it or to trust it,
+wherever it is. Publisher checks do not check revocation, and removing a publisher does not re-isolate
+files already verified. Policy lines: `trust-publisher <name>`, `hash <always|never> <sha256> <size> <name>`.
+
+**Group Policy**: values under HKLM\SOFTWARE\Policies\GSW win over policy.txt. Setup installs
+gsw.admx, so they appear in gpedit.msc under Computer Configuration > Administrative Templates >
+ModernGesWall. Extra rules listed there add to the user's rules; a more specific user rule can still
+take precedence over a broader one.
+
+**Launch prompts** (`ask on|off`): when a program is stopped because it must run isolated (on
+administrator desktops), a question offers to start it isolated. Arguments are not carried over.
+
+The main window shows everyday pages; "Show advanced" adds policy rules, trust rules and file lists.
+
 Not yet matching classic GeSWall: registry redirection, merged folder listings, rules for devices
-and system objects, identifying applications by hash or certificate, ask-before-launch prompts for
-non-administrator starts, Group Policy, icon overlays, keylogger protection.
+and system objects, icon overlays, keylogger protection.
 
 **Trust Microsoft-signed downloads** (off by default): the tray verifies downloaded .exe files and
 lets Microsoft-signed ones run unisolated. Script tools, browsers, and anything started isolated
@@ -77,7 +91,7 @@ without the clipboard and window locks (`ui allow` in its application entry).
 - Scripts and documents that carry the label (only executables are isolated by it).
 - DLLs loaded from labeled files into trusted processes.
 - Registry redirection, merged folder listings, inbound network rules.
-- Tray UI, prompts, policy database, management console.
+- Policy database, management console.
 - Elevated programs cannot be isolated; they are refused.
 - Labels are usually lost when a file is copied.
 - Registry rules must use real key names (e.g. ControlSet001, not CurrentControlSet).

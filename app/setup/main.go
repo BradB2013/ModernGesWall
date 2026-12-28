@@ -82,6 +82,21 @@ func install() error {
 			return fmt.Errorf("writing %s (run /uninstall and restart first if upgrading): %w", target, err)
 		}
 	}
+	// Group Policy templates, so the settings show up in gpedit.msc
+	defs := filepath.Join(filepath.Dir(win.System32("")), "PolicyDefinitions")
+	for name, target := range map[string]string{"gsw.admx": "gsw.admx", "gsw.adml": `en-US\gsw.adml`} {
+		data, err := payload.ReadFile("payload/" + name)
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(defs, target)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return err
+		}
+	}
 	self, _ := os.Executable()
 	if data, err := os.ReadFile(self); err == nil {
 		_ = os.WriteFile(filepath.Join(dir, "gsw-setup.exe"), data, 0o755)
@@ -129,7 +144,7 @@ func install() error {
 	if err := exec.Command(tray).Start(); err != nil {
 		return err
 	}
-	win.Box("Installed. Take a VM snapshot now.\n\nThen right-click the shield icon near the clock and choose "+
+	win.Box("Installed. Take a VM snapshot now.\n\nThen right-click the ModernGesWall icon (a blue shield) near the clock and choose "+
 		"Start protection. Rules are in "+dir+`\policy.txt.`, win.IconInf)
 	return nil
 }
@@ -146,6 +161,9 @@ func uninstall() {
 	_ = run("schtasks.exe", "/delete", "/tn", "GSW Tray", "/f")
 	_ = run("taskkill.exe", "/f", "/im", "gsw-tray.exe")
 	_ = os.Remove(win.System32(`drivers\gsw.sys`))
+	defs := filepath.Join(filepath.Dir(win.System32("")), "PolicyDefinitions")
+	_ = os.Remove(filepath.Join(defs, "gsw.admx"))
+	_ = os.Remove(filepath.Join(defs, `en-US\gsw.adml`))
 	win.Box("Removed. Restart the VM. You can delete "+installDir()+
 		" afterwards.\nTo turn test signing off: bcdedit /set testsigning off", win.IconInf)
 }

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitions xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <policyNamespaces><target prefix="gsw" namespace="ModernGesWall.Policies.GSW"/></policyNamespaces>
+  <resources minRequiredRevision="1.0"/>
+  <supportedOn><definitions><definition name="Supported" displayName="$(string.Supported)"/></definitions></supportedOn>
+  <categories><category name="GSW" displayName="$(string.GSW)"/></categories>
+  <policies>
+    <policy name="Level" class="Machine" displayName="$(string.Level)" explainText="$(string.Level_Help)" key="SOFTWARE\Policies\GSW" presentation="$(presentation.Level)">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <elements>
+        <enum id="Level" valueName="Level" required="true">
+          <item displayName="$(string.Level_0)"><value><decimal value="0"/></value></item>
+          <item displayName="$(string.Level_1)"><value><decimal value="1"/></value></item>
+          <item displayName="$(string.Level_2)"><value><decimal value="2"/></value></item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="Network" class="Machine" displayName="$(string.Network)" explainText="$(string.Network_Help)" key="SOFTWARE\Policies\GSW" presentation="$(presentation.Network)">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <elements>
+        <enum id="Network" valueName="Network" required="true">
+          <item displayName="$(string.Network_0)"><value><decimal value="0"/></value></item>
+          <item displayName="$(string.Network_1)"><value><decimal value="1"/></value></item>
+          <item displayName="$(string.Network_2)"><value><decimal value="2"/></value></item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="BlockClipboard" class="Machine" displayName="$(string.BlockClipboard)" explainText="$(string.BlockClipboard_Help)" key="SOFTWARE\Policies\GSW" valueName="BlockClipboard">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="BlockWindows" class="Machine" displayName="$(string.BlockWindows)" explainText="$(string.BlockWindows_Help)" key="SOFTWARE\Policies\GSW" valueName="BlockWindows">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="Redirect" class="Machine" displayName="$(string.Redirect)" explainText="$(string.Redirect_Help)" key="SOFTWARE\Policies\GSW" valueName="Redirect">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="TrustMicrosoft" class="Machine" displayName="$(string.TrustMicrosoft)" explainText="$(string.TrustMicrosoft_Help)" key="SOFTWARE\Policies\GSW" valueName="TrustMicrosoft">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="UntrustedOrigins" class="Machine" displayName="$(string.UntrustedOrigins)" explainText="$(string.UntrustedOrigins_Help)" key="SOFTWARE\Policies\GSW" valueName="UntrustedOrigins">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="ShowPopups" class="Machine" displayName="$(string.ShowPopups)" explainText="$(string.ShowPopups_Help)" key="SOFTWARE\Policies\GSW" valueName="ShowPopups">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="Rules" class="Machine" displayName="$(string.Rules)" explainText="$(string.Rules_Help)" key="SOFTWARE\Policies\GSW" presentation="$(presentation.Rules)">
+      <parentCategory ref="GSW"/>
+      <supportedOn ref="Supported"/>
+      <elements>
+        <list id="Rules" key="SOFTWARE\Policies\GSW\Rules" valuePrefix="rule"/>
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>

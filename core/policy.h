@@ -15,7 +15,8 @@ typedef unsigned short GSW_WCHAR;
 /* flag in a program rule's Net: a browser; what it launches does not get its permissions */
 #define GSW_PROGRAM_BROWSER 0x100u
 
-typedef enum { GSW_KIND_FILE = 1, GSW_KIND_REG = 2, GSW_KIND_PROGRAM = 3 } GSW_KIND;
+typedef enum { GSW_KIND_FILE = 1, GSW_KIND_REG = 2, GSW_KIND_PROGRAM = 3,
+    GSW_KIND_HASH = 4 /* Path: SHA-256 in hex; App: file size in bytes */ } GSW_KIND;
 typedef enum {
     GSW_CLASS_DEFAULT = 0,  /* isolated: read yes, write no  */
     GSW_CLASS_WRITABLE = 1, /* isolated: read and write      */
@@ -43,6 +44,11 @@ GSW_CLASS GswClassify(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
 /* Program rule for this image, or null. An application entry wins over a plain isolate line. */
 const GSW_RULE *GswFindProgram(const GSW_RULE *rules, unsigned int count,
                                const GSW_WCHAR *path, unsigned int length);
+/* Non-zero if some hash rule is about a file of this size. */
+int GswHashWantsSize(const GSW_RULE *rules, unsigned int count, unsigned int size);
+/* Class of the hash rule for this exact file, or default. "Isolate" wins over "never". */
+GSW_CLASS GswHashClass(const GSW_RULE *rules, unsigned int count, unsigned int size,
+                       const GSW_WCHAR *hex, unsigned int length);
 /* Non-zero if a restricting rule (not writable) lies strictly below path, so that
    renaming path would carry protected content away from its rule. */
 int GswHasRuleBeneath(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,

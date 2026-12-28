@@ -171,7 +171,8 @@ func paint(wnd uintptr) {
 	fillRect.Call(dc, uintptr(unsafe.Pointer(&head)), headerBrush)
 	bkMode.Call(dc, 1 /* transparent */)
 	textColor.Call(dc, 0x8B3A1F) // blue, as 0xBBGGRR
-	draw(dc, boldFont, "GSW Policy Notifications", rect{12, 0, all.Right - 36, headerHeight}, 0)
+	drawLogo(dc, 10, 8, 18)
+	draw(dc, boldFont, "GSW Policy Notifications", rect{34, 0, all.Right - 36, headerHeight}, 0)
 	textColor.Call(dc, 0x1F1FC0) // red
 	draw(dc, boldFont, "\u2715", rect{all.Right - 32, 0, all.Right - 10, headerHeight}, 0x1)
 	textColor.Call(dc, 0x101010)

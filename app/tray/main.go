@@ -141,9 +141,10 @@ func set(dst []uint16, s string) {
 
 func update(op uintptr, title, text string) {
 	nid.Flags = nifMessage | nifIcon | nifTip
-	state := "GSW: driver not running"
+	nid.Icon = trayIcon(protected)
+	state := "ModernGesWall: protection is off"
 	if protected {
-		state = "GSW: driver running"
+		state = "ModernGesWall: protection is on"
 	}
 	set(nid.Tip[:], state)
 	if title != "" {
@@ -199,8 +200,12 @@ func poll() {
 		}
 		f.Close()
 	}
-	if !loadPolicy().Quiet {
+	p := effective()
+	if !p.Quiet {
 		showAlerts(alerts)
+	}
+	if !p.NoAsk {
+		askToRun(alerts)
 	}
 }
 
@@ -295,6 +300,7 @@ func wndProc(wnd, msg, wparam, lparam uintptr) uintptr {
 	switch {
 	case msg == wmTimer:
 		poll()
+		watchManaged()
 		refreshList()
 		refreshHome()
 		return 0
@@ -345,14 +351,14 @@ func main() {
 		0, 0, 0, 0, 0, 0, 0, 0, 0)
 	taskbarMsg, _, _ = regMessage.Call(uintptr(unsafe.Pointer(win.U("TaskbarCreated"))))
 
-	icon, _, _ := loadIcon.Call(0, 32518 /* IDI_SHIELD */)
-	nid = notifyData{Wnd: wnd, ID: 1, CallbackMessage: wmTray, Icon: icon}
+	nid = notifyData{Wnd: wnd, ID: 1, CallbackMessage: wmTray}
 	nid.Size = uint32(unsafe.Sizeof(nid))
 	openJob()
 	createWindows()
 	createMain()
 	createMarker()
 	_, protected = readLog()
+	managedSeen = managedState()
 	update(nimAdd, "", "")
 	go watchDownloads()
 	setTimer.Call(wnd, 1, 300, 0) // restrict newly started programs quickly

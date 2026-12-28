@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <displayName>ModernGesWall</displayName>
+  <description>ModernGesWall settings</description>
+  <resources>
+    <stringTable>
+      <string id="Level">Security level</string>
+      <string id="Level_Help">Which programs are isolated automatically.</string>
+      <string id="Level_0">Manual</string>
+      <string id="Level_1">Listed</string>
+      <string id="Level_2">Full</string>
+      <string id="Network">Network for isolated programs</string>
+      <string id="Network_Help">What isolated programs may connect to.</string>
+      <string id="Network_0">Allow all</string>
+      <string id="Network_1">Internet only</string>
+      <string id="Network_2">Block all</string>
+      <string id="BlockClipboard">Block the clipboard</string>
+      <string id="BlockClipboard_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
+      <string id="BlockWindows">Block access to other programs' windows</string>
+      <string id="BlockWindows_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
+      <string id="Redirect">Redirect file changes to private copies (experimental)</string>
+      <string id="Redirect_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
+      <string id="TrustMicrosoft">Trust Microsoft-signed downloads</string>
+      <string id="TrustMicrosoft_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
+      <string id="UntrustedOrigins">Treat downloads and USB or network programs as untrusted</string>
+      <string id="UntrustedOrigins_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
+      <string id="ShowPopups">Show popup notifications</string>
+      <string id="ShowPopups_Help">Enabled turns this on and Disabled turns it off for everyone. Not Configured leaves it to the user.</string>
+      <string id="Rules">Additional rules</string>
+      <string id="Rules_Help">One policy line per entry, for example: secret C:\Finance  or  reg-readonly HKLM\SOFTWARE\Contoso  or  trust-publisher Contoso Ltd. These are added to the user's own rules. A more specific user rule can still take precedence over a broader one here.</string>
+      <string id="GSW">ModernGesWall</string>
+      <string id="Supported">Windows 10 and later with ModernGesWall installed</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="Level"><dropdownList refId="Level">Security level</dropdownList></presentation>
+      <presentation id="Network"><dropdownList refId="Network">Network for isolated programs</dropdownList></presentation>
+      <presentation id="Rules"><listBox refId="Rules">Rules</listBox></presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

@@ -169,12 +169,18 @@ static BOOLEAN HasInternetMark(PCUNICODE_STRING name)
     return marked;
 }
 
+BOOLEAN LabelVerified(UCHAR label)
+{
+    return (label == GSW_LABEL_MICROSOFT && gTrustMicrosoft) ||
+           (label == GSW_LABEL_PUBLISHER && gPublishers);
+}
+
 BOOLEAN FileIsForeign(PFILE_OBJECT file, PCUNICODE_STRING name)
 {
     UNICODE_STRING mup = RTL_CONSTANT_STRING(L"\\Device\\Mup\\");
     if (!gOrigins || !name || KeGetCurrentIrql() != PASSIVE_LEVEL) return FALSE;
     /* a verified Microsoft download stays trusted while that option is on */
-    if (gTrustMicrosoft && FileLabel(file) == GSW_LABEL_MICROSOFT) return FALSE;
+    if (LabelVerified(FileLabel(file))) return FALSE;
     if (file->DeviceObject && (file->DeviceObject->Characteristics & FILE_REMOVABLE_MEDIA)) return TRUE;
     return RtlPrefixUnicodeString(&mup, name, TRUE) || HasInternetMark(name);
 }
@@ -301,7 +307,7 @@ UCHAR FileLabel(PFILE_OBJECT file)
 BOOLEAN FileIsLabeled(PFILE_OBJECT file)
 {
     UCHAR value = FileLabel(file);
-    return value != 0 && !(value == GSW_LABEL_MICROSOFT && gTrustMicrosoft);
+    return value != 0 && !LabelVerified(value);
 }
 
 static FLT_POSTOP_CALLBACK_STATUS PostCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs,

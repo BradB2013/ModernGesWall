@@ -47,6 +47,18 @@ int main(void)
         Add(GSW_KIND_FILE, GSW_CLASS_REDIRECT, "\\v"); R[N - 1].App = 3;
         if (GswClassify(R, N, GSW_KIND_FILE, w, n, 3) != GSW_CLASS_SECRET) { puts("FAIL broad app rule"); fails++; }
     }
+    {
+        GSW_WCHAR w[GSW_MAX_PATH]; unsigned int n;
+        Add(GSW_KIND_HASH, GSW_CLASS_NEVER, "abcdef"); R[N - 1].App = 100;
+        n = W(w, "ABCDEF");
+        if (!GswHashWantsSize(R, N, 100) || GswHashWantsSize(R, N, 101)) { puts("FAIL hash size"); fails++; }
+        if (GswHashClass(R, N, 100, w, n) != GSW_CLASS_NEVER) { puts("FAIL hash match"); fails++; }
+        if (GswHashClass(R, N, 101, w, n) != GSW_CLASS_DEFAULT) { puts("FAIL hash other size"); fails++; }
+        Add(GSW_KIND_HASH, GSW_CLASS_ISOLATE, "abcdef"); R[N - 1].App = 100;
+        if (GswHashClass(R, N, 100, w, n) != GSW_CLASS_ISOLATE) { puts("FAIL hash isolate wins"); fails++; }
+        n = W(w, "abcde0");
+        if (GswHashClass(R, N, 100, w, n) != GSW_CLASS_DEFAULT) { puts("FAIL hash mismatch"); fails++; }
+    }
     printf("%s\n", fails ? "FAILED" : "all policy tests passed");
     return fails != 0;
 }

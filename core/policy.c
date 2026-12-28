@@ -79,6 +79,34 @@ const GSW_RULE *GswFindProgram(const GSW_RULE *rules, unsigned int count,
     return found;
 }
 
+int GswHashWantsSize(const GSW_RULE *rules, unsigned int count, unsigned int size)
+{
+    unsigned int i;
+    for (i = 0; i < count; i++)
+        if (rules[i].Kind == GSW_KIND_HASH && rules[i].App == size)
+            return 1;
+    return 0;
+}
+
+GSW_CLASS GswHashClass(const GSW_RULE *rules, unsigned int count, unsigned int size,
+                       const GSW_WCHAR *hex, unsigned int length)
+{
+    GSW_CLASS found = GSW_CLASS_DEFAULT;
+    unsigned int i, j;
+    for (i = 0; i < count; i++) {
+        const GSW_RULE *r = &rules[i];
+        if (r->Kind != GSW_KIND_HASH || r->App != size || r->Length != length || length > GSW_MAX_PATH)
+            continue;
+        for (j = 0; j < length && UPCASE(r->Path[j]) == UPCASE(hex[j]); j++) ;
+        if (j != length)
+            continue;
+        if (r->Class == GSW_CLASS_ISOLATE)
+            return GSW_CLASS_ISOLATE;
+        found = (GSW_CLASS)r->Class;
+    }
+    return found;
+}
+
 int GswHasRuleBeneath(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
                       const GSW_WCHAR *path, unsigned int length)
 {

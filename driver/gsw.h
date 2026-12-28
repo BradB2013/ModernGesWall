@@ -29,6 +29,8 @@ BOOLEAN PolicyLeavesApp(ULONG app, PCUNICODE_STRING image);
 /* what the policy says about starting this image */
 void PolicyProgram(PCUNICODE_STRING image, ULONG *cls, ULONG *app, ULONG *net);
 BOOLEAN PolicyRedirectAll(void);
+BOOLEAN PolicyHashWantsSize(ULONG size);
+GSW_CLASS PolicyHashClass(ULONG size, PCWSTR hex, unsigned int length);
 /* copies the redirect store path (no trailing separator); FALSE if there is none */
 BOOLEAN PolicyRedirectRoot(PUNICODE_STRING out);
 extern volatile LONG gLevel;
@@ -44,7 +46,10 @@ NTSTATUS FilesRegister(PDRIVER_OBJECT driver);
 #define GSW_LABEL_UNTRUSTED 1 /* written by an isolated program */
 #define GSW_LABEL_MICROSOFT 2 /* since verified as signed by Microsoft */
 #define GSW_LABEL_BY_USER   3 /* marked untrusted by hand */
-extern volatile LONG gTrustMicrosoft, gOrigins, gDiag;
+#define GSW_LABEL_PUBLISHER 4 /* since verified as signed by a publisher the policy trusts */
+extern volatile LONG gTrustMicrosoft, gPublishers, gOrigins, gDiag;
+/* TRUE if this label marks a download whose signature currently counts as trust */
+BOOLEAN LabelVerified(UCHAR label);
 /* TRUE if the file came from the internet, removable media or the network */
 BOOLEAN FileIsForeign(PFILE_OBJECT file, PCUNICODE_STRING name);
 UCHAR FileLabel(PFILE_OBJECT file);
