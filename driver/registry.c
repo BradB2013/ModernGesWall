@@ -8,21 +8,43 @@ static BOOLEAN gRegistered;
    routinely ask for full access just to read, and refusing them breaks things such as
    downloading in a browser. Every change is still checked when it is made (create, set,
    delete, rename, security). */
-static NTSTATUS Decide(PCUNICODE_STRING name, BOOLEAN write)
+/* the history says which operation was refused */
+static void LogKey(PCUNICODE_STRING name, PCWSTR operation)
+{
+    WCHAR buf[GSW_MAX_PATH];
+    UNICODE_STRING text;
+    size_t length = 0, room;
+    RtlInitEmptyUnicodeString(&text, buf, sizeof(buf));
+    (void)RtlStringCchLengthW(operation, 32, &length);
+    room = sizeof(buf) - (length + 3) * sizeof(WCHAR); /* never cut the operation off */
+    if (name) {
+        UNICODE_STRING head = *name;
+        if (head.Length > room) head.Length = (USHORT)room;
+        RtlCopyUnicodeString(&text, &head);
+    }
+    RtlAppendUnicodeToString(&text, L" [");
+    RtlAppendUnicodeToString(&text, operation);
+    RtlAppendUnicodeToString(&text, L"]");
+    LogDeny(GSW_DENY_REG, PsGetCurrentProcessId(), &text);
+}
+
+static NTSTATUS Decide(PCUNICODE_STRING name, BOOLEAN write, PCWSTR operation)
 {
     if (GswAllowed(PolicyClass(GSW_KIND_REG, name, ProcApp(PsGetCurrentProcessId())), write)) return STATUS_SUCCESS;
-    LogDeny(GSW_DENY_REG, PsGetCurrentProcessId(), name);
+    LogKey(name, operation);
     return STATUS_ACCESS_DENIED;
 }
 
 /* operation on an already open key */
-static NTSTATUS CheckObject(PVOID object)
+static NTSTATUS CheckObject(PVOID object, PCWSTR operation)
 {
     PCUNICODE_STRING name = NULL;
     NTSTATUS status;
-    if (!object || !NT_SUCCESS(CmCallbackGetKeyObjectIDEx(&gCookie, object, NULL, &name, 0)))
+    if (!object || !NT_SUCCESS(CmCallbackGetKeyObjectIDEx(&gCookie, object, NULL, &name, 0))) {
+        LogKey(NULL, operation);
         return STATUS_ACCESS_DENIED;
-    status = Decide(name, TRUE);
+    }
+    status = Decide(name, TRUE, operation);
     CmCallbackReleaseKeyObjectIDEx(name);
     return status;
 }
@@ -54,7 +76,7 @@ static NTSTATUS CheckRename(PREG_RENAME_KEY_INFORMATION info)
         while (parent && old->Buffer[parent - 1] != L'\\') parent--;
         len = parent * sizeof(WCHAR) + leaf.Length;
         if (len > 0xFFFE || PolicyHasRuleBeneath(GSW_KIND_REG, old) ||
-            !NT_SUCCESS(Decide(old, TRUE)))
+            !NT_SUCCESS(Decide(old, TRUE, L"rename")))
             __leave;
         buf = ExAllocatePool2(POOL_FLAG_NON_PAGED, len + sizeof(WCHAR), GSW_TAG);
         if (!buf) __leave;
@@ -62,7 +84,7 @@ static NTSTATUS CheckRename(PREG_RENAME_KEY_INFORMATION info)
         RtlCopyMemory(buf + parent, leaf.Buffer, leaf.Length);
         full.Buffer = buf;
         full.Length = full.MaximumLength = (USHORT)len;
-        status = Decide(&full, TRUE);
+        status = Decide(&full, TRUE, L"rename");
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         status = STATUS_ACCESS_DENIED;
     }
@@ -102,9 +124,10 @@ static NTSTATUS CheckOpen(PREG_CREATE_KEY_INFORMATION info, BOOLEAN create)
         RtlAppendUnicodeStringToString(&full, &part);
         /* creating a missing key is a change */
         write = create && !KeyExists(&full);
-        status = Decide(&full, write);
+        status = Decide(&full, write, write ? L"create" : L"read");
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         status = STATUS_ACCESS_DENIED;
+        LogKey(NULL, L"open failed");
     }
     if (buf) ExFreePoolWithTag(buf, GSW_TAG);
     if (root) CmCallbackReleaseKeyObjectIDEx(root);
@@ -126,17 +149,20 @@ static NTSTATUS OnRegistry(PVOID context, PVOID argument1, PVOID argument2)
     case RegNtPreOpenKeyEx:
         return CheckOpen(argument2, FALSE);
     case RegNtPreSetValueKey:
-        return CheckObject(((PREG_SET_VALUE_KEY_INFORMATION)argument2)->Object);
+        return CheckObject(((PREG_SET_VALUE_KEY_INFORMATION)argument2)->Object, L"set value");
     case RegNtPreDeleteKey:
-        return CheckObject(((PREG_DELETE_KEY_INFORMATION)argument2)->Object);
+        return CheckObject(((PREG_DELETE_KEY_INFORMATION)argument2)->Object, L"delete key");
     case RegNtPreDeleteValueKey:
-        return CheckObject(((PREG_DELETE_VALUE_KEY_INFORMATION)argument2)->Object);
+        return CheckObject(((PREG_DELETE_VALUE_KEY_INFORMATION)argument2)->Object, L"delete value");
     case RegNtPreRenameKey:
         return CheckRename(argument2);
     case RegNtPreSetInformationKey:
-        return CheckObject(((PREG_SET_INFORMATION_KEY_INFORMATION)argument2)->Object);
+        /* tagging the program's own handle changes nothing in the registry */
+        if (((PREG_SET_INFORMATION_KEY_INFORMATION)argument2)->KeySetInformationClass == KeySetHandleTagsInformation)
+            return STATUS_SUCCESS;
+        return CheckObject(((PREG_SET_INFORMATION_KEY_INFORMATION)argument2)->Object, L"key settings");
     case RegNtPreSetKeySecurity:
-        return CheckObject(((PREG_SET_KEY_SECURITY_INFORMATION)argument2)->Object);
+        return CheckObject(((PREG_SET_KEY_SECURITY_INFORMATION)argument2)->Object, L"permissions");
     default:
         return STATUS_SUCCESS;
     }

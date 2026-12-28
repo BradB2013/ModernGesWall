@@ -297,8 +297,8 @@ void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path)
     /* programs retry the same registry keys constantly: do not let that bury everything else */
     if (kind == GSW_DENY_REG) {
         unsigned int i, n = gLog->Total < GSW_LOG_ENTRIES ? gLog->Total : GSW_LOG_ENTRIES;
-        for (i = 0; i < n; i++)
-            if (RtlCompareMemory(&gLog->Entries[i], &e, sizeof(e)) == sizeof(e)) {
+        for (i = 1; i <= n && i <= 4; i++) /* the last few only */
+            if (RtlCompareMemory(&gLog->Entries[(gLog->Total - i) % GSW_LOG_ENTRIES], &e, sizeof(e)) == sizeof(e)) {
                 KeReleaseSpinLock(&gLogLock, irql);
                 return;
             }

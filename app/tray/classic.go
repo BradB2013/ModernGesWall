@@ -234,6 +234,9 @@ func blocked(line string) (target, kind string) {
 func allowFromHistory(line string) {
 	target, kind := blocked(line)
 	verb := map[string]string{"(File)": "writable", "(Registry)": "reg-writable"}[kind]
+	if i := strings.LastIndex(target, " ["); i > 0 && verb == "reg-writable" {
+		target = target[:i] // the operation that was refused
+	}
 	// this user's own keys are reported under their SID
 	if parts := strings.SplitN(target, `\`, 3); len(parts) == 3 && strings.EqualFold(parts[0], "HKU") &&
 		strings.HasPrefix(parts[1], "S-1-5-21-") && !strings.HasSuffix(parts[1], "_Classes") {
