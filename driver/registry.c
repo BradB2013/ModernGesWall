@@ -4,12 +4,10 @@
 static LARGE_INTEGER gCookie;
 static BOOLEAN gRegistered;
 
-/* Not MAXIMUM_ALLOWED: Windows opens HKLM and HKCU that way just to read, and refusing it
-   breaks DNS and much else. Every change made through such a handle is still checked below
-   (set, delete, rename, security), and so is creating a key. */
-#define KEY_WRITE_BITS (KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_CREATE_LINK | DELETE | WRITE_DAC | \
-    WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL)
-
+/* Opening an existing key is judged as a read, whatever access it asks for: programs
+   routinely ask for full access just to read, and refusing them breaks things such as
+   downloading in a browser. Every change is still checked when it is made (create, set,
+   delete, rename, security). */
 static NTSTATUS Decide(PCUNICODE_STRING name, BOOLEAN write)
 {
     if (GswAllowed(PolicyClass(GSW_KIND_REG, name, ProcApp(PsGetCurrentProcessId())), write)) return STATUS_SUCCESS;
@@ -79,7 +77,7 @@ static NTSTATUS CheckOpen(PREG_CREATE_KEY_INFORMATION info, BOOLEAN create)
     UNICODE_STRING full = { 0 };
     PCUNICODE_STRING root = NULL;
     PWCHAR buf = NULL;
-    BOOLEAN write = (info->DesiredAccess & KEY_WRITE_BITS) != 0;
+    BOOLEAN write;
     NTSTATUS status = STATUS_ACCESS_DENIED;
 
     __try {
@@ -102,8 +100,8 @@ static NTSTATUS CheckOpen(PREG_CREATE_KEY_INFORMATION info, BOOLEAN create)
             if (part.Length) RtlAppendUnicodeToString(&full, L"\\");
         }
         RtlAppendUnicodeStringToString(&full, &part);
-        /* creating a missing key is a write, whatever access was asked for */
-        if (create && !write && !KeyExists(&full)) write = TRUE;
+        /* creating a missing key is a change */
+        write = create && !KeyExists(&full);
         status = Decide(&full, write);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         status = STATUS_ACCESS_DENIED;
