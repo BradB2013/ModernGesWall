@@ -176,7 +176,16 @@ func isCleared(path string) bool {
 			}
 		}
 	}
-	return cleared[strings.ToLower(path)]
+	return cleared[clearedKey(path)]
+}
+
+// clearedKey includes the file's time, so a new file under an old name is listed again.
+func clearedKey(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return strings.ToLower(path)
+	}
+	return strings.ToLower(path) + "|" + strconv.FormatInt(info.ModTime().UnixNano(), 10)
 }
 
 func saveCleared() {
@@ -193,7 +202,7 @@ func saveCleared() {
 func clearFiles() {
 	isCleared("")
 	for _, f := range found {
-		cleared[strings.ToLower(f)] = true
+		cleared[clearedKey(f)] = true
 	}
 	saveCleared()
 	scan()
