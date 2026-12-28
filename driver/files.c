@@ -47,10 +47,10 @@ static void Label(PFILE_OBJECT file)
 
 static GSW_CLASS ClassFor(PFLT_CALLBACK_DATA data, PFLT_FILE_NAME_INFORMATION info)
 {
-    ULONG app = ProcApp(ULongToHandle(FltGetRequestorProcessId(data)));
+    ULONG64 who = ProcApp(ULongToHandle(FltGetRequestorProcessId(data)));
     GSW_CLASS cls;
-    if (StoreClass(&info->Name, &info->Volume, app, &cls)) return cls;
-    return PolicyClass(GSW_KIND_FILE, &info->Name, app);
+    if (StoreClass(&info->Name, &info->Volume, who, &cls)) return cls;
+    return PolicyClass(GSW_KIND_FILE, &info->Name, who);
 }
 
 /* TRUE if allowed. Fails closed when the name cannot be obtained. */
@@ -76,15 +76,80 @@ static BOOLEAN Check(PFLT_CALLBACK_DATA data, BOOLEAN wantsWrite, BOOLEAN wantsR
     return ok;
 }
 
+static BOOLEAN EndsWith(PCUNICODE_STRING name, PCWSTR suffix)
+{
+    UNICODE_STRING s, tail;
+    RtlInitUnicodeString(&s, suffix);
+    if (name->Length < s.Length || !name->Buffer) return FALSE;
+    tail.Buffer = name->Buffer + (name->Length - s.Length) / sizeof(WCHAR);
+    tail.Length = tail.MaximumLength = s.Length;
+    return RtlEqualUnicodeString(&tail, &s, TRUE);
+}
+
+/* script, installer and library types */
+static BOOLEAN IsActiveContent(PCUNICODE_STRING file)
+{
+    static const PCWSTR types[] = { L".ps1", L".psm1", L".psd1", L".bat", L".cmd", L".vbs", L".vbe",
+        L".js", L".jse", L".wsf", L".hta", L".msi", L".msp", L".jar", L".py", L".pyw", L".dll", L".cpl" };
+    UNICODE_STRING name = *file, stream = RTL_CONSTANT_STRING(L"::$DATA");
+    ULONG i;
+    if (EndsWith(&name, L"::$DATA")) name.Length -= stream.Length;
+    for (i = 0; i < RTL_NUMBER_OF(types); i++)
+        if (EndsWith(&name, types[i])) return TRUE;
+    return FALSE;
+}
+
+/* a program that runs the content of other files */
+static BOOLEAN IsScriptHost(void)
+{
+    static const PCWSTR hosts[] = { L"\\cmd.exe", L"\\powershell.exe", L"\\powershell_ise.exe", L"\\pwsh.exe",
+        L"\\wscript.exe", L"\\cscript.exe", L"\\mshta.exe", L"\\msiexec.exe", L"\\rundll32.exe",
+        L"\\regsvr32.exe", L"\\control.exe", L"\\python.exe", L"\\pythonw.exe", L"\\py.exe",
+        L"\\java.exe", L"\\javaw.exe", L"\\node.exe" };
+    PUNICODE_STRING image = NULL;
+    BOOLEAN host = FALSE;
+    ULONG i;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL ||
+        !NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &image)))
+        return FALSE;
+    for (i = 0; i < RTL_NUMBER_OF(hosts) && !host; i++)
+        host = EndsWith(image, hosts[i]);
+    ExFreePool(image);
+    return host;
+}
+
+/* A script host opened an untrusted file: isolate it before it can read a line.
+   One with administrator rights cannot be contained, so it is refused the file. */
+static void OnUntrustedContent(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs)
+{
+    HANDLE pid = PsGetCurrentProcessId();
+    if (ProcIsIsolated(pid) || !FileIsLabeled(objs->FileObject)) return;
+    if (!ProcessIsElevated(PsGetCurrentProcess()) && NT_SUCCESS(ProcSet(pid, TRUE))) return;
+    LogDeny(GSW_DENY_PROC, pid, &objs->FileObject->FileName);
+    FltCancelFileOpen(objs->Instance, objs->FileObject);
+    data->IoStatus.Status = STATUS_ACCESS_DENIED;
+    data->IoStatus.Information = 0;
+}
+
 static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, PVOID *ctx)
 {
     ACCESS_MASK access;
     ULONG options, disposition;
     BOOLEAN wantsWrite, wantsRead;
-    UNREFERENCED_PARAMETER(ctx);
 
-    if (FlagOn(data->Iopb->OperationFlags, SL_OPEN_PAGING_FILE) || !FromIsolated(data))
+    *ctx = NULL;
+    if (FlagOn(data->Iopb->OperationFlags, SL_OPEN_PAGING_FILE))
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (!FromIsolated(data)) {
+        if (gLevel == GSW_LEVEL_ALL && data->RequestorMode == UserMode &&
+            !(data->Iopb->Parameters.Create.Options & FILE_OPEN_BY_FILE_ID) &&
+            (data->Iopb->Parameters.Create.SecurityContext->DesiredAccess & READ_ACCESS_BITS) &&
+            IsActiveContent(&data->Iopb->TargetFileObject->FileName) && IsScriptHost()) {
+            *ctx = (PVOID)1;
+            return FLT_PREOP_SUCCESS_WITH_CALLBACK;
+        }
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
 
     access = data->Iopb->Parameters.Create.SecurityContext->DesiredAccess;
     options = data->Iopb->Parameters.Create.Options & 0x00ffffff;
@@ -157,11 +222,14 @@ static FLT_POSTOP_CALLBACK_STATUS PostCreate(PFLT_CALLBACK_DATA data, PCFLT_RELA
                                              PVOID ctx, FLT_POST_OPERATION_FLAGS flags)
 {
     BOOLEAN isDir = FALSE;
-    UNREFERENCED_PARAMETER(ctx);
     if ((flags & FLTFL_POST_OPERATION_DRAINING) || !NT_SUCCESS(data->IoStatus.Status) ||
         data->IoStatus.Status == STATUS_REPARSE ||
         data->IoStatus.Status == STATUS_OPLOCK_BREAK_IN_PROGRESS || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return FLT_POSTOP_FINISHED_PROCESSING;
+    if (ctx) {
+        OnUntrustedContent(data, objs);
+        return FLT_POSTOP_FINISHED_PROCESSING;
+    }
     if (NT_SUCCESS(FltIsDirectory(objs->FileObject, objs->Instance, &isDir)) && !isDir)
         Label(objs->FileObject);
     return FLT_POSTOP_FINISHED_PROCESSING;

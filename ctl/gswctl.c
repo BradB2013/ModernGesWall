@@ -141,6 +141,7 @@ static void Apply(const wchar_t *file)
             if (wcscmp(arg, L"block") && wcscmp(arg, L"allow")) goto bad;
         } else if (!wcscmp(verb, L"ui")) {
             if (!program || (wcscmp(arg, L"block") && wcscmp(arg, L"allow"))) goto bad;
+            if (!wcscmp(arg, L"allow")) program->Net |= GSW_PROGRAM_BROWSER;
         } else if (!wcscmp(verb, L"level")) {
             if (!wcscmp(arg, L"manual")) msg->Level = GSW_LEVEL_MANUAL;
             else if (!wcscmp(arg, L"listed")) msg->Level = GSW_LEVEL_LISTED;
@@ -153,7 +154,7 @@ static void Apply(const wchar_t *file)
         } else if (!wcscmp(verb, L"net")) {
             int mode = NetMode(arg);
             if (mode < 0) goto bad;
-            if (program) program->Net = (unsigned int)mode + 1;
+            if (program) program->Net = (program->Net & GSW_PROGRAM_BROWSER) | ((unsigned int)mode + 1);
             else msg->NetMode = (unsigned int)mode;
         } else if (!wcscmp(verb, L"app")) {
             wchar_t *path = arg + wcscspn(arg, L" \t");
@@ -253,14 +254,7 @@ static BOOL Restrict(HANDLE process, const wchar_t *program)
     BOOL exempt, ok;
     HANDLE job;
     ui.UIRestrictionsClass = UiLimits(program, &exempt);
-    if (exempt) {
-        /* a job with no limits tells the tray to leave this program and its children alone */
-        job = CreateJobObject(NULL, L"Local\\GswOpenJob");
-        if (!job) return FALSE;
-        ok = AssignProcessToJobObject(job, process);
-        CloseHandle(job);
-        return ok;
-    }
+    if (exempt) return TRUE; /* what it launches is in no job, so the tray restricts it */
     if (!ui.UIRestrictionsClass) return TRUE;
     job = CreateJobObject(NULL, L"Local\\GswUiJob");
     if (!job) return FALSE;

@@ -9,6 +9,11 @@ typedef unsigned short GSW_WCHAR;
 #endif
 
 #define GSW_MAX_PATH 260
+/* "who" is an application id, plus this bit for a program the application launched
+   from outside its own folder: it keeps the denials but none of the permissions */
+#define GSW_SPAWNED (1ULL << 32)
+/* flag in a program rule's Net: a browser; what it launches does not get its permissions */
+#define GSW_PROGRAM_BROWSER 0x100u
 
 typedef enum { GSW_KIND_FILE = 1, GSW_KIND_REG = 2, GSW_KIND_PROGRAM = 3 } GSW_KIND;
 typedef enum {
@@ -34,7 +39,7 @@ typedef struct {
    The application's own rules win over rules for all programs, except that a more
    specific "secret" rule for all programs still applies. */
 GSW_CLASS GswClassify(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
-                      const GSW_WCHAR *path, unsigned int length, unsigned int app);
+                      const GSW_WCHAR *path, unsigned int length, unsigned long long who);
 /* Program rule for this image, or null. An application entry wins over a plain isolate line. */
 const GSW_RULE *GswFindProgram(const GSW_RULE *rules, unsigned int count,
                                const GSW_WCHAR *path, unsigned int length);

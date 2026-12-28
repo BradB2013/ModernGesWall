@@ -38,9 +38,9 @@ func dialogProc(wnd, msg, wparam, lparam uintptr) uintptr {
 				d.click(wparam & 0xffff)
 			}
 			return 0
-		case 0x0010: // close: hide
-			showWindow.Call(wnd, 0)
-			return 0
+		case 0x0138: // labels, check boxes and radios sit on white
+			bkMode.Call(wparam, 1)
+			return whiteBrush
 		}
 	}
 	r, _, _ := defProc.Call(wnd, msg, wparam, lparam)
@@ -49,14 +49,15 @@ func dialogProc(wnd, msg, wparam, lparam uintptr) uintptr {
 
 var dialogClass bool
 
+// newDialog creates a hidden page inside the main window.
 func newDialog(title string, w, h uintptr) *dialog {
 	if !dialogClass {
-		newClass("GswDialog", syscall.NewCallback(dialogProc), 16 /* button face */)
+		newClass("GswDialog", syscall.NewCallback(dialogProc), whiteBrush)
 		dialogClass = true
 	}
 	d := &dialog{}
 	d.wnd, _, _ = createWindow.Call(0, uintptr(unsafe.Pointer(win.U("GswDialog"))), uintptr(unsafe.Pointer(win.U(title))),
-		0x00CA0000 /* caption, close, minimize */, 160, 120, w+16, h+39, 0, 0, 0, 0)
+		0x40000000|0x02000000 /* child, clip children */, sideWidth, titleHeight, pageWidth, pageHeight, mainWnd, 0, 0, 0)
 	dialogs[d.wnd] = d
 	return d
 }
@@ -68,10 +69,7 @@ func (d *dialog) add(class, text string, style, x, y, w, h, id uintptr) uintptr 
 	return c
 }
 
-func (d *dialog) show() {
-	showWindow.Call(d.wnd, 9)
-	foreground.Call(d.wnd)
-}
+func (d *dialog) show() { present(d) }
 
 const listStyle = 0x00800000 | 0x00200000 | 0x00100000 | 0x100 // border, scrollbars, no integral height
 
@@ -172,7 +170,7 @@ type browseInfo struct {
 
 func pickFolder(title string) string {
 	var name [260]uint16
-	info := browseInfo{Owner: editor.wnd, Name: &name[0], Title: win.U(title), Flags: 0x1 | 0x40}
+	info := browseInfo{Owner: mainWnd, Name: &name[0], Title: win.U(title), Flags: 0x1 | 0x40}
 	id, _, _ := shellBrowse.Call(uintptr(unsafe.Pointer(&info)))
 	if id == 0 {
 		return ""
@@ -225,12 +223,11 @@ func settingsClick(id uintptr) {
 		p.Net = chosen(netButtons, netValues, "internet")
 		p.Clipboard, p.Windows, p.Redirect = checked(clipBox), checked(winBox), checked(redirectBox)
 		if savePolicy(p) {
-			showWindow.Call(settings.wnd, 0)
+			win.Box("Settings saved.", win.IconInf)
 		}
 	case 2:
-		showWindow.Call(settings.wnd, 0)
+		showSettings() // reload
 	case 3:
-		showWindow.Call(settings.wnd, 0)
 		showEditor()
 	case 4:
 		showRedirected()
@@ -238,9 +235,6 @@ func settingsClick(id uintptr) {
 }
 
 func showSettings() {
-	if editor != nil {
-		showWindow.Call(editor.wnd, 0)
-	}
 	if settings == nil {
 		d := newDialog("GSW Settings", 500, 400)
 		d.click = settingsClick
@@ -261,7 +255,7 @@ func showSettings() {
 		d.add("BUTTON", "Policy editor...", 0, 10, 270, 150, 30, 3)
 		d.add("BUTTON", "Redirected files...", 0, 170, 270, 160, 30, 4)
 		d.add("BUTTON", "Save and apply", 0, 260, 350, 130, 30, 1)
-		d.add("BUTTON", "Cancel", 0, 400, 350, 90, 30, 2)
+		d.add("BUTTON", "Undo changes", 0, 400, 350, 90, 30, 2)
 		settings = d
 	}
 	p := loadPolicy()
@@ -416,10 +410,10 @@ func editorClick(id uintptr) {
 		}
 	case id == 8:
 		if savePolicy(draft) {
-			showWindow.Call(editor.wnd, 0)
+			win.Box("Policy saved.", win.IconInf)
 		}
 	case id == 9:
-		showWindow.Call(editor.wnd, 0)
+		showEditor() // reload
 	case id == 10 && current > 0 && current <= len(draft.Apps):
 		draft.Apps[current-1].UI = checked(uiBox)
 	case current > 0 && current <= len(draft.Apps) && id >= 30 && id < 40:
@@ -430,9 +424,6 @@ func editorClick(id uintptr) {
 }
 
 func showEditor() {
-	if settings != nil {
-		showWindow.Call(settings.wnd, 0)
-	}
 	if editor == nil {
 		d := newDialog("GSW Policy editor", 780, 520)
 		d.click = editorClick
@@ -455,7 +446,7 @@ func showEditor() {
 		d.add("BUTTON", "Add rule", 0, 560, 442, 100, 28, 6)
 		d.add("BUTTON", "Remove rule", 0, 666, 442, 104, 28, 7)
 		d.add("BUTTON", "Save and apply", 0, 540, 482, 130, 30, 8)
-		d.add("BUTTON", "Cancel", 0, 680, 482, 90, 30, 9)
+		d.add("BUTTON", "Undo", 0, 680, 482, 90, 30, 9)
 		uiBox = d.add("BUTTON", "Allow clipboard and windows", 3|0x20000, 262, 486, 260, 22, 10)
 		choose(permButtons, permValues, "deny")
 		choose(kindButtons, kindValues, "file")

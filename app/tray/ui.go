@@ -36,8 +36,8 @@ var (
 	assignJob    = kernel32.NewProc("AssignProcessToJobObject")
 	processInJob = kernel32.NewProc("IsProcessInJob")
 
-	uiJob, openUIJob uintptr
-	handled          = map[uint32]bool{}
+	uiJob   uintptr
+	handled = map[uint32]bool{}
 )
 
 func uiLimits() uint32 {
@@ -63,23 +63,12 @@ func expand(path string) string {
 	return syscall.UTF16ToString(buf[:])
 }
 
-// leaveAlone puts a program whose entry says "ui allow" (or a child of one) in the
-// job without limits, so it is not restricted later.
+// leaveAlone reports whether pid is part of a program whose entry says "ui allow":
+// its image is in that program's folder. Anything else it launches is restricted.
 func leaveAlone(pid uint32, p *policy.Policy) bool {
-	h, err := syscall.OpenProcess(0x0100|0x0001|0x1000, false, pid)
-	if err != nil {
-		return false
-	}
-	defer syscall.CloseHandle(h)
-	var in int32
-	processInJob.Call(uintptr(h), openUIJob, uintptr(unsafe.Pointer(&in)))
-	if in != 0 {
-		return true
-	}
-	image := imagePath(pid)
+	image := strings.ToLower(imagePath(pid))
 	for _, a := range p.Apps {
-		if a.UI && strings.EqualFold(expand(a.Path), image) {
-			assignJob.Call(openUIJob, uintptr(h))
+		if a.UI && strings.HasPrefix(image, strings.ToLower(filepath.Dir(expand(a.Path)))+`\`) {
 			return true
 		}
 	}
@@ -107,7 +96,6 @@ func isolatedPids() []uint32 {
 // openJob creates the shared job at startup so its name stays valid for gswctl.
 func openJob() {
 	uiJob, _, _ = createJob.Call(0, uintptr(unsafe.Pointer(win.U(`Local\GswUiJob`))))
-	openUIJob, _, _ = createJob.Call(0, uintptr(unsafe.Pointer(win.U(`Local\GswOpenJob`))))
 }
 
 func restrict(pid, limits uint32) error {

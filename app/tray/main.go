@@ -107,7 +107,7 @@ const (
 	nifMessage, nifIcon       = 1, 2
 	nifTip, nifInfo           = 4, 0x10
 
-	menuHistory, menuRun, menuStart, menuStop, menuExit, menuList, menuBrowse, menuSettings, menuFiles, menuEdge = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	menuOpen, menuExit, menuBrowse, menuEdge = 1, 2, 3, 4
 )
 
 var (
@@ -263,19 +263,12 @@ func menu(wnd uintptr) {
 	add := func(id uintptr, text string) {
 		appendMenu.Call(m, 0, id, uintptr(unsafe.Pointer(win.U(text))))
 	}
-	add(menuList, "Isolated programs")
-	add(menuFiles, "Untrusted files...")
-	add(menuSettings, "Settings...")
-	add(menuHistory, "Open history")
+	add(menuOpen, "Open GSW")
 	if protected {
 		if edgePath() != "" {
-			add(menuEdge, "Isolated Edge")
+			add(menuEdge, "Isolated Browsing")
 		}
 		add(menuBrowse, "Run isolated...")
-		add(menuRun, "Open isolated Command Prompt")
-		add(menuStop, "Stop protection")
-	} else {
-		add(menuStart, "Start protection")
 	}
 	add(menuExit, "Exit tray (driver keeps running)")
 	var p point
@@ -284,32 +277,12 @@ func menu(wnd uintptr) {
 	id, _, _ := trackMenu.Call(m, 0x100 /* return the id */, uintptr(p.X), uintptr(p.Y), 0, wnd, 0)
 	destroyMenu.Call(m)
 	switch id {
+	case menuOpen:
+		showHome()
 	case menuEdge:
 		isolatedEdge()
 	case menuBrowse:
 		runIsolated()
-	case menuSettings:
-		showSettings()
-	case menuFiles:
-		showFiles()
-	case menuList:
-		showList()
-	case menuHistory:
-		path := filepath.Join(dir, "history.log")
-		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND, 0o644); err == nil {
-			f.Close()
-		}
-		start(win.System32("notepad.exe"), path)
-	case menuRun:
-		ctl("run", win.System32("cmd.exe"))
-	case menuStart:
-		if fltmc("load") && !ctl("apply", filepath.Join(dir, "policy.txt")) {
-			fltmc("unload")
-		}
-		poll()
-	case menuStop:
-		fltmc("unload")
-		poll()
 	case menuExit:
 		notifyIcon.Call(nimDel, uintptr(unsafe.Pointer(&nid)))
 		postQuit.Call(0)
@@ -321,8 +294,12 @@ func wndProc(wnd, msg, wparam, lparam uintptr) uintptr {
 	case msg == wmTimer:
 		poll()
 		refreshList()
+		refreshHome()
 		return 0
-	case msg == wmTray && (lparam == wmRButtonUp || lparam == wmLButtonDblClk):
+	case msg == wmTray && (lparam == wmClick || lparam == wmLButtonDblClk):
+		showHome()
+		return 0
+	case msg == wmTray && lparam == wmRButtonUp:
 		menu(wnd)
 		return 0
 	case msg == taskbarMsg: // Explorer restarted
@@ -338,6 +315,7 @@ func main() {
 	if !win.Elevate() {
 		return
 	}
+	modernControls()
 	ole32.NewProc("OleInitialize").Call(0) // shortcuts and the folder picker
 	exe, _ := os.Executable()
 	dir = filepath.Dir(exe)
@@ -348,6 +326,10 @@ func main() {
 	}
 	_, _, err := createMutex.Call(0, 0, uintptr(unsafe.Pointer(win.U(`Local\GswTray`))))
 	if err == syscall.ERROR_ALREADY_EXISTS {
+		// already running: have it open its window
+		if other, _, _ := findWindow.Call(uintptr(unsafe.Pointer(win.U("GswTray"))), 0); other != 0 {
+			postMsg.Call(other, wmTray, 0, wmLButtonDblClk)
+		}
 		return
 	}
 	class := wndClass{WndProc: syscall.NewCallback(wndProc), ClassName: win.U("GswTray")}
@@ -362,10 +344,11 @@ func main() {
 	nid.Size = uint32(unsafe.Sizeof(nid))
 	openJob()
 	createWindows()
+	createMain()
 	createMarker()
 	_, protected = readLog()
 	update(nimAdd, "", "")
-	setTimer.Call(wnd, 1, 1000, 0)
+	setTimer.Call(wnd, 1, 300, 0) // restrict newly started programs quickly
 
 	var m message
 	for {

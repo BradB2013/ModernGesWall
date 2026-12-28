@@ -43,6 +43,7 @@ int main(void)
         n = W(w, "\\v\\docs\\app\\f");
         if (GswClassify(R, N, GSW_KIND_FILE, w, n, 1) != GSW_CLASS_WRITABLE) { puts("FAIL app rule"); fails++; }
         if (GswClassify(R, N, GSW_KIND_FILE, w, n, 2) != GSW_CLASS_SECRET) { puts("FAIL other app"); fails++; }
+        if (GswClassify(R, N, GSW_KIND_FILE, w, n, 1 | GSW_SPAWNED) != GSW_CLASS_SECRET) { puts("FAIL spawned"); fails++; }
         Add(GSW_KIND_FILE, GSW_CLASS_REDIRECT, "\\v"); R[N - 1].App = 3;
         if (GswClassify(R, N, GSW_KIND_FILE, w, n, 3) != GSW_CLASS_SECRET) { puts("FAIL broad app rule"); fails++; }
     }

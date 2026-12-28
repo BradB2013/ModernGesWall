@@ -51,6 +51,13 @@ static void NTAPI Classify(const FWPS_INCOMING_VALUES0 *values, const FWPS_INCOM
     if (ProcNet(pid)) mode = (LONG)ProcNet(pid) - 1; /* application's own setting */
     if (mode == GSW_NET_ALL) return;
 
+    /* "internet only" still needs name lookups, and the DNS server is usually the router */
+    if (mode == GSW_NET_INTERNET &&
+        values->incomingValue[values->layerId == FWPS_LAYER_ALE_AUTH_CONNECT_V4
+            ? FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_PORT
+            : FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_PORT].value.uint16 == 53)
+        return;
+
     if (mode == GSW_NET_NONE)
         block = TRUE;
     else if (values->layerId == FWPS_LAYER_ALE_AUTH_CONNECT_V4)

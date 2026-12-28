@@ -101,7 +101,8 @@ done:
 static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info)
 {
     BOOLEAN isolate, inherited;
-    PFLT_FILE_NAME_INFORMATION image;
+    PFLT_FILE_NAME_INFORMATION image = NULL;
+    ULONG64 who;
     ULONG cls = 0, app = 0, net = 0;
     LONG level = gLevel;
     HANDLE from;
@@ -117,17 +118,25 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
     if (info->FileObject && NT_SUCCESS(FltGetFileNameInformationUnsafe(info->FileObject,
             NULL, FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &image))) {
         PolicyProgram(&image->Name, &cls, &app, &net);
-        FltReleaseFileNameInformation(image);
+    } else {
+        image = NULL;
     }
+    who = app;
     if (inherited) {
         /* an isolated parent's rules follow its children, so starting another listed
-           program cannot be used to borrow that program's permissions */
-        app = ProcApp(from);
+           program cannot be used to borrow that program's permissions. What a browser
+           launches from outside its own folder keeps none of the browser's permissions. */
+        who = ProcApp(from);
         net = ProcNet(from);
+        if (!(who & GSW_SPAWNED) && PolicyLeavesApp((ULONG)who, image ? &image->Name : NULL))
+            who |= GSW_SPAWNED;
+        if ((who & GSW_SPAWNED) && net && (LONG)net - 1 < gNetMode) net = 0;
     } else if (level != GSW_LEVEL_MANUAL && cls != GSW_CLASS_NEVER) {
         isolate = cls == GSW_CLASS_ISOLATE ||
                   (level == GSW_LEVEL_ALL && info->FileObject && FileIsLabeled(info->FileObject));
     }
+
+    if (image) FltReleaseFileNameInformation(image);
 
     if (isolate && ProcessIsElevated(process)) {
         info->CreationStatus = STATUS_ACCESS_DENIED;
@@ -139,7 +148,7 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
         info->CreationStatus = STATUS_INSUFFICIENT_RESOURCES;
     else {
         ProcSetName(pid, info->ImageFileName);
-        ProcSetApp(pid, app, net);
+        ProcSetApp(pid, who, net);
     }
 }
 

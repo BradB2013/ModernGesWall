@@ -60,7 +60,8 @@ const (
 )
 
 var (
-	popup, listWnd, listBox uintptr
+	popup, listBox          uintptr
+	running                 *dialog
 	alerts                  []alert
 	plainFont, boldFont     uintptr
 	headerBrush, bodyBrush  uintptr
@@ -197,7 +198,11 @@ func popupProc(wnd, msg, wparam, lparam uintptr) uintptr {
 	case 0x0202: // left click: the X closes, anywhere else opens the history
 		x, y := int32(int16(lparam)), int32(int16(lparam>>16))
 		if !(y < headerHeight && x > popupWidth-40) {
-			start(win.System32("notepad.exe"), filepath.Join(dir, "history.log"))
+			if mainWnd != 0 {
+				showHistory()
+			} else {
+				start(win.System32("notepad.exe"), filepath.Join(dir, "history.log"))
+			}
 		}
 		hidePopup()
 		return 0
@@ -276,38 +281,27 @@ func refreshList() {
 }
 
 func showList() {
+	if running == nil {
+		d := newDialog("Running programs", pageWidth, pageHeight)
+		d.click = func(id uintptr) {
+			switch id {
+			case 1:
+				endSelected()
+			case 2:
+				endAll()
+			}
+		}
+		listBox = d.add("LISTBOX", "", listStyle|0x80 /* tab stops */, 16, 8, 768, 480, 0)
+		tabs := [2]int32{110, 150}
+		sendMessage.Call(listBox, 0x192, 2, uintptr(unsafe.Pointer(&tabs[0])))
+		sendMessage.Call(listBox, 0x194 /* horizontal extent */, 1400, 0)
+		endButton = d.add("BUTTON", "End task", 0, 16, 500, 120, 30, 1)
+		endAllButton = d.add("BUTTON", "End all isolated", 0, 146, 500, 150, 30, 2)
+		running = d
+	}
 	listShown = "new"
 	refreshList()
-	showWindow.Call(listWnd, 9 /* restore */)
-	foreground.Call(listWnd)
-}
-
-func listProc(wnd, msg, wparam, lparam uintptr) uintptr {
-	switch msg {
-	case 0x0005: // size
-		w, h := lparam&0xffff, lparam>>16&0xffff
-		if h < 44 {
-			return 0
-		}
-		moveWindow.Call(listBox, 0, 0, w, h-44, 1)
-		moveWindow.Call(endButton, 8, h-36, 120, 28, 1)
-		moveWindow.Call(endAllButton, 136, h-36, 140, 28, 1)
-		return 0
-	case 0x0111: // button click
-		switch wparam & 0xffff {
-		case 1:
-			endSelected()
-		case 2:
-			endAll()
-		}
-		return 0
-	case 0x0010: // close: just hide
-		listShown = ""
-		showWindow.Call(wnd, 0)
-		return 0
-	}
-	r, _, _ := defProc.Call(wnd, msg, wparam, lparam)
-	return r
+	running.show()
 }
 
 func newClass(name string, proc uintptr, brush uintptr) {
@@ -332,27 +326,4 @@ func createWindows() {
 	// topmost, no taskbar button, no activation; borderless popup with a thin frame
 	popup, _, _ = createWindow.Call(0x8|0x80|0x08000000, uintptr(unsafe.Pointer(win.U("GswPopup"))), 0,
 		0x80000000|0x00800000, 0, 0, popupWidth, 100, 0, 0, 0, 0)
-
-	newClass("GswList", syscall.NewCallback(listProc), 6)
-	listWnd, _, _ = createWindow.Call(0, uintptr(unsafe.Pointer(win.U("GswList"))),
-		uintptr(unsafe.Pointer(win.U("GSW - Isolated programs"))),
-		0x00CF0000 /* overlapped window */, 200, 200, 760, 360, 0, 0, 0, 0)
-	listBox, _, _ = createWindow.Call(0, uintptr(unsafe.Pointer(win.U("LISTBOX"))), 0,
-		0x40000000|0x10000000|0x00200000|0x00100000|0x100|0x80,
-		0, 0, 744, 320, listWnd, 0, 0, 0)
-	sendMessage.Call(listBox, 0x30 /* set font */, plainFont, 1)
-	tabs := [2]int32{110, 150}
-	sendMessage.Call(listBox, 0x192, 2, uintptr(unsafe.Pointer(&tabs[0])))
-	sendMessage.Call(listBox, 0x194 /* horizontal extent */, 1400, 0)
-	button := func(text string, id uintptr) uintptr {
-		b, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(win.U("BUTTON"))), uintptr(unsafe.Pointer(win.U(text))),
-			0x40000000|0x10000000, 0, 0, 120, 28, listWnd, id, 0, 0)
-		sendMessage.Call(b, 0x30, plainFont, 1)
-		return b
-	}
-	endButton, endAllButton = button("End task", 1), button("End all isolated", 2)
-	// lay out now that the buttons exist
-	var r rect
-	clientRect.Call(listWnd, uintptr(unsafe.Pointer(&r)))
-	listProc(listWnd, 0x0005, 0, uintptr(r.Right)|uintptr(r.Bottom)<<16)
 }

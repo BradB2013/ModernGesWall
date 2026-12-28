@@ -23,16 +23,18 @@ void ProcSetName(HANDLE pid, PCUNICODE_STRING image);
 void ProcListIsolated(GSW_ISOLATED_REPLY *reply);
 
 /* policy (IRQL <= APC_LEVEL) */
-GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path, ULONG app);
+GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path, ULONG64 who);
+/* TRUE if app is a browser and image is not part of it */
+BOOLEAN PolicyLeavesApp(ULONG app, PCUNICODE_STRING image);
 /* what the policy says about starting this image */
 void PolicyProgram(PCUNICODE_STRING image, ULONG *cls, ULONG *app, ULONG *net);
 BOOLEAN PolicyRedirectAll(void);
 /* copies the redirect store path (no trailing separator); FALSE if there is none */
 BOOLEAN PolicyRedirectRoot(PUNICODE_STRING out);
 extern volatile LONG gLevel;
-ULONG ProcApp(HANDLE pid);
+ULONG64 ProcApp(HANDLE pid); /* id, plus GSW_SPAWNED */
 ULONG ProcNet(HANDLE pid);
-void ProcSetApp(HANDLE pid, ULONG app, ULONG net);
+void ProcSetApp(HANDLE pid, ULONG64 who, ULONG net);
 BOOLEAN PolicyHasRuleBeneath(GSW_KIND kind, PCUNICODE_STRING path);
 BOOLEAN ProcessIsElevated(PEPROCESS process);
 void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path);

@@ -22,7 +22,7 @@ static void AppFolder(WCHAR *out, ULONG app)
 
 /* TRUE if name is the store or inside it, with the class that applies to this application.
    Nothing there is open to it except its own copies, judged by the rules for the original. */
-static BOOLEAN StoreClass(PCUNICODE_STRING name, PCUNICODE_STRING volume, ULONG app, GSW_CLASS *cls)
+static BOOLEAN StoreClass(PCUNICODE_STRING name, PCUNICODE_STRING volume, ULONG64 who, GSW_CLASS *cls)
 {
     WCHAR buf[GSW_MAX_PATH], own[APP_CHARS];
     UNICODE_STRING root, folder, mine, original;
@@ -37,7 +37,7 @@ static BOOLEAN StoreClass(PCUNICODE_STRING name, PCUNICODE_STRING volume, ULONG 
     *cls = GSW_CLASS_SECRET;
     skip = root.Length + sizeof(own);
     if (name->Length < skip) return TRUE;
-    AppFolder(own, app);
+    AppFolder(own, (who & GSW_SPAWNED) ? 0 : (ULONG)who);
     folder.Buffer = name->Buffer + root.Length / sizeof(WCHAR);
     folder.Length = folder.MaximumLength = sizeof(own);
     mine.Buffer = own;
@@ -57,7 +57,7 @@ static BOOLEAN StoreClass(PCUNICODE_STRING name, PCUNICODE_STRING volume, ULONG 
     RtlCopyMemory(original.Buffer + volume->Length / sizeof(WCHAR), name->Buffer + skip / sizeof(WCHAR), rest);
     original.Length = (USHORT)len;
     {
-        GSW_CLASS c = PolicyClass(GSW_KIND_FILE, &original, app);
+        GSW_CLASS c = PolicyClass(GSW_KIND_FILE, &original, who);
         if (c == GSW_CLASS_REDIRECT || (c == GSW_CLASS_DEFAULT && PolicyRedirectAll()))
             *cls = GSW_CLASS_WRITABLE;
     }
@@ -217,7 +217,8 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
     BOOLEAN handled = FALSE, mayCreate, mayModify;
     GSW_CLASS cls;
     NTSTATUS status;
-    ULONG len, app;
+    ULONG len;
+    ULONG64 app;
     WCHAR own[APP_CHARS];
 
     /* the access checks below are only meaningful on the caller's own thread */
@@ -253,7 +254,7 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
     if (!shadow.Buffer) goto done;
     shadow.MaximumLength = (USHORT)len;
     RtlCopyUnicodeString(&shadow, &root);
-    AppFolder(own, app);
+    AppFolder(own, (app & GSW_SPAWNED) ? 0 : (ULONG)app);
     folder.Buffer = own;
     folder.Length = folder.MaximumLength = sizeof(own);
     RtlAppendUnicodeStringToString(&shadow, &folder);

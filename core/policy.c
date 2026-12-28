@@ -49,10 +49,15 @@ static const GSW_RULE *Best(const GSW_RULE *rules, unsigned int count, GSW_KIND 
 }
 
 GSW_CLASS GswClassify(const GSW_RULE *rules, unsigned int count, GSW_KIND kind,
-                      const GSW_WCHAR *path, unsigned int length, unsigned int app)
+                      const GSW_WCHAR *path, unsigned int length, unsigned long long who)
 {
+    unsigned int app = (unsigned int)who;
     const GSW_RULE *r = app ? Best(rules, count, kind, path, length, app) : 0;
     const GSW_RULE *g = Best(rules, count, kind, path, length, 0);
+    if ((who & GSW_SPAWNED) && r && r->Class != GSW_CLASS_SECRET &&
+        !(r->Class == GSW_CLASS_READONLY && g &&
+          (g->Class == GSW_CLASS_WRITABLE || g->Class == GSW_CLASS_REDIRECT)))
+        r = 0;
     /* a broad application rule must not open up a more specific "deny" for everyone */
     if (!r || (g && g->Class == GSW_CLASS_SECRET && r->Length < g->Length))
         r = g;
