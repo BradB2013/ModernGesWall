@@ -390,7 +390,9 @@ static void Isolate(DWORD pid)
 }
 
 /* Start a program as a child of the desktop shell (so unelevated), isolated before it runs. */
-static void Run(int argc, wchar_t **argv)
+/* isolate = FALSE is a diagnostic: start it the same way, without administrator rights,
+   but with no isolation, to tell launch problems from rule problems. */
+static void Run(int argc, wchar_t **argv, BOOL isolate)
 {
     static wchar_t cmd[32767];
     wchar_t home[MAX_PATH];
@@ -435,19 +437,19 @@ static void Run(int argc, wchar_t **argv)
                               NULL, home, &si.StartupInfo, &pi)) {
         StartFailed();
     }
-    {
+    if (isolate) {
         GSW_ISOLATE_MSG m = { { GSW_CMD_ISOLATE }, pi.dwProcessId };
         DWORD got;
         HRESULT hr = FilterSendMessage(gPort, &m, sizeof(m), NULL, 0, &got);
         if (FAILED(hr)) { TerminateProcess(pi.hProcess, 1); IsolationFailed(hr); }
     }
-    if (!Restrict(pi.hProcess, argv[0])) {
+    if (isolate && !Restrict(pi.hProcess, argv[0])) {
         DWORD error = GetLastError();
         TerminateProcess(pi.hProcess, 1);
         Die(L"restricting clipboard and windows", error);
     }
     ResumeThread(pi.hThread);
-    wprintf(L"isolated pid %lu\n", pi.dwProcessId);
+    wprintf(L"%ls pid %lu\n", isolate ? L"isolated" : L"NOT ISOLATED,", pi.dwProcessId);
 }
 
 static void Log(void)
@@ -531,7 +533,8 @@ int wmain(int argc, wchar_t **argv)
         return 1;
     }
     if (!wcscmp(argv[1], L"apply") && argc == 3) Apply(argv[2]);
-    else if (!wcscmp(argv[1], L"run") && argc >= 3) Run(argc - 2, argv + 2);
+    else if (!wcscmp(argv[1], L"run") && argc >= 3) Run(argc - 2, argv + 2, TRUE);
+    else if (!wcscmp(argv[1], L"test-run") && argc >= 3) Run(argc - 2, argv + 2, FALSE);
     else if (!wcscmp(argv[1], L"isolate") && argc == 3) Isolate(wcstoul(argv[2], NULL, 10));
     else if (!wcscmp(argv[1], L"log") && argc == 2) Log();
     else if (!wcscmp(argv[1], L"trust-microsoft") && argc == 3) return TrustMicrosoft(argv[2]);
