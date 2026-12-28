@@ -428,12 +428,16 @@ static BOOL SameUser(HANDLE process)
     return same;
 }
 
-/* Whether to start a program from a cut-down copy of our own sign-in. A child of the desktop
-   shell is only needed when we are signed in as someone else than the desktop's user. Started
-   that way from an administrator tool, Edge has been seen to stop at once. */
-static BOOL UseOwnToken(HANDLE shell)
+/* Whether to start a program from a cut-down copy of our own sign-in. A child of an elevated
+   desktop would be elevated, so then we must. Otherwise programs start as a child of the
+   desktop, except Edge: started that way from an administrator tool it has been seen to stop
+   at once. */
+static BOOL UseOwnToken(HANDLE shell, const wchar_t *program)
 {
-    return IsPowerful(shell) || (IsPowerful(GetCurrentProcess()) && SameUser(shell));
+    const wchar_t *name = wcsrchr(program, L'\\');
+    if (IsPowerful(shell)) return TRUE;
+    return !_wcsicmp(name ? name + 1 : program, L"msedge.exe") &&
+           IsPowerful(GetCurrentProcess()) && SameUser(shell);
 }
 
 /* A copy of our own sign-in without administrator rights: the Administrators group is
@@ -566,8 +570,8 @@ static void Run(int argc, wchar_t **argv, BOOL isolate)
         Die(L"preparing program start", GetLastError());
     if (!GetEnvironmentVariable(L"USERPROFILE", home, MAX_PATH)) wcscpy_s(home, MAX_PATH, L"C:\\");
     if (!isolate)
-        wprintf(L"Way of starting: %ls\n", UseOwnToken(shell) ? L"reduced rights" : L"child of the desktop");
-    if (UseOwnToken(shell)) {
+        wprintf(L"Way of starting: %ls\n", UseOwnToken(shell, argv[0]) ? L"reduced rights" : L"child of the desktop");
+    if (UseOwnToken(shell, argv[0])) {
         SECURITY_ATTRIBUTES sa = { 0 };
         STARTUPINFO plain = { sizeof(plain) };
         HANDLE token = LimitedToken(&sa);
