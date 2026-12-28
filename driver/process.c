@@ -100,7 +100,7 @@ done:
 
 static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info)
 {
-    BOOLEAN isolate, inherited;
+    BOOLEAN isolate, inherited, guarded = FALSE;
     PFLT_FILE_NAME_INFORMATION image = NULL;
     ULONG64 who;
     ULONG cls = 0, app = 0, net = 0;
@@ -134,6 +134,12 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
     } else if (level != GSW_LEVEL_MANUAL && cls != GSW_CLASS_NEVER) {
         isolate = cls == GSW_CLASS_ISOLATE ||
                   (level == GSW_LEVEL_ALL && info->FileObject && FileIsLabeled(info->FileObject));
+        /* downloaded but signed by Microsoft: allowed, unless it is a tool that runs other content */
+        if (!isolate && level == GSW_LEVEL_ALL && gTrustMicrosoft && info->FileObject &&
+            FileLabel(info->FileObject) == GSW_LABEL_MICROSOFT) {
+            if (info->ImageFileName && IsHostImage(info->ImageFileName)) isolate = TRUE;
+            else guarded = TRUE;
+        }
     }
 
     if (image) FltReleaseFileNameInformation(image);
@@ -149,6 +155,7 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
     else {
         ProcSetName(pid, info->ImageFileName);
         ProcSetApp(pid, who, net);
+        if (guarded || ProcIsGuarded(from)) ProcSetGuarded(pid);
     }
 }
 

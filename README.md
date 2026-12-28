@@ -52,6 +52,10 @@ msiexec, rundll32, Python, Java, Node and similar) that opens an untrusted scrip
 isolated, or refused the file if it has administrator rights. Not covered: files that lost the
 label (for example unpacked from a zip by Explorer), documents with macros, other interpreters.
 
+**Trust Microsoft-signed downloads** (off by default): the tray verifies downloaded .exe files and
+lets Microsoft-signed ones run unisolated. Script tools, browsers, and anything started isolated
+stay isolated, and a trusted program that loads an untrusted library is isolated.
+
 **Isolated Browsing** in the tray starts Edge with its own profile in %LOCALAPPDATA%\GswEdge and
 without the clipboard and window locks (`ui allow` in its application entry).
 

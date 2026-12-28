@@ -25,14 +25,14 @@ static BOOLEAN FromIsolated(PFLT_CALLBACK_DATA data)
            ProcIsIsolated(ULongToHandle(FltGetRequestorProcessId(data)));
 }
 
-static NTSTATUS WriteLabel(PFILE_OBJECT file, BOOLEAN untrusted)
+static NTSTATUS WriteLabel(PFILE_OBJECT file, UCHAR value)
 {
     UCHAR buf[sizeof(FILE_FULL_EA_INFORMATION) + sizeof(EA_NAME) + 1] = { 0 };
     PFILE_FULL_EA_INFORMATION ea = (PFILE_FULL_EA_INFORMATION)buf;
     ea->EaNameLength = sizeof(EA_NAME) - 1;
-    ea->EaValueLength = untrusted ? 1 : 0; /* an empty value removes the EA */
+    ea->EaValueLength = value ? 1 : 0; /* an empty value removes the EA */
     RtlCopyMemory(ea->EaName, EA_NAME, sizeof(EA_NAME));
-    if (untrusted) ea->EaName[sizeof(EA_NAME)] = 1;
+    if (value) ea->EaName[sizeof(EA_NAME)] = value;
     return FsRtlSetKernelEaFile(file, ea,
         FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + sizeof(EA_NAME) + ea->EaValueLength);
 }
@@ -40,7 +40,7 @@ static NTSTATUS WriteLabel(PFILE_OBJECT file, BOOLEAN untrusted)
 static void Label(PFILE_OBJECT file)
 {
     /* best effort: volumes without EA support simply stay unlabeled */
-    (void)WriteLabel(file, TRUE);
+    (void)WriteLabel(file, GSW_LABEL_UNTRUSTED);
 }
 
 #include "redirect.h"
@@ -99,21 +99,28 @@ static BOOLEAN IsActiveContent(PCUNICODE_STRING file)
     return FALSE;
 }
 
-/* a program that runs the content of other files */
-static BOOLEAN IsScriptHost(void)
+BOOLEAN IsHostImage(PCUNICODE_STRING image)
 {
     static const PCWSTR hosts[] = { L"\\cmd.exe", L"\\powershell.exe", L"\\powershell_ise.exe", L"\\pwsh.exe",
         L"\\wscript.exe", L"\\cscript.exe", L"\\mshta.exe", L"\\msiexec.exe", L"\\rundll32.exe",
         L"\\regsvr32.exe", L"\\control.exe", L"\\python.exe", L"\\pythonw.exe", L"\\py.exe",
-        L"\\java.exe", L"\\javaw.exe", L"\\node.exe" };
-    PUNICODE_STRING image = NULL;
-    BOOLEAN host = FALSE;
+        L"\\java.exe", L"\\javaw.exe", L"\\node.exe", L"\\msbuild.exe", L"\\installutil.exe",
+        L"\\msedge.exe", L"\\iexplore.exe", L"\\chrome.exe", L"\\firefox.exe" };
     ULONG i;
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL ||
-        !NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &image)))
-        return FALSE;
-    for (i = 0; i < RTL_NUMBER_OF(hosts) && !host; i++)
-        host = EndsWith(image, hosts[i]);
+    for (i = 0; i < RTL_NUMBER_OF(hosts); i++)
+        if (EndsWith(image, hosts[i])) return TRUE;
+    return FALSE;
+}
+
+/* a program that runs the content of other files */
+static BOOLEAN IsScriptHost(void)
+{
+    PUNICODE_STRING image = NULL;
+    BOOLEAN host;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return FALSE;
+    if (ProcIsGuarded(PsGetCurrentProcessId())) return TRUE;
+    if (!NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &image))) return FALSE;
+    host = IsHostImage(image);
     ExFreePool(image);
     return host;
 }
@@ -182,7 +189,7 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
 }
 
 /* administrator request from the control port */
-NTSTATUS FileSetLabel(PUNICODE_STRING path, BOOLEAN untrusted)
+NTSTATUS FileSetLabel(PUNICODE_STRING path, UCHAR value)
 {
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK io;
@@ -196,13 +203,13 @@ NTSTATUS FileSetLabel(PUNICODE_STRING path, BOOLEAN untrusted)
         FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0,
         IO_IGNORE_SHARE_ACCESS_CHECK);
     if (!NT_SUCCESS(status)) return status;
-    status = WriteLabel(file, untrusted);
+    status = WriteLabel(file, value);
     ObDereferenceObject(file);
     FltClose(handle);
     return status;
 }
 
-BOOLEAN FileIsLabeled(PFILE_OBJECT file)
+UCHAR FileLabel(PFILE_OBJECT file)
 {
     UCHAR listBuf[sizeof(FILE_GET_EA_INFORMATION) + sizeof(EA_NAME)] = { 0 };
     UCHAR out[sizeof(FILE_FULL_EA_INFORMATION) + sizeof(EA_NAME) + 8] = { 0 };
@@ -215,7 +222,15 @@ BOOLEAN FileIsLabeled(PFILE_OBJECT file)
     status = FsRtlQueryKernelEaFile(file, out, sizeof(out), FALSE, want,
                                     sizeof(listBuf), NULL, TRUE, &len);
     /* a missing EA comes back as success with an empty value */
-    return NT_SUCCESS(status) && len != 0 && got->EaValueLength != 0;
+    if (!NT_SUCCESS(status) || len == 0 || got->EaValueLength == 0 || got->EaNameLength >= sizeof(EA_NAME) + 8)
+        return 0;
+    return (UCHAR)got->EaName[got->EaNameLength + 1];
+}
+
+BOOLEAN FileIsLabeled(PFILE_OBJECT file)
+{
+    UCHAR value = FileLabel(file);
+    return value != 0 && !(value == GSW_LABEL_MICROSOFT && gTrustMicrosoft);
 }
 
 static FLT_POSTOP_CALLBACK_STATUS PostCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs,

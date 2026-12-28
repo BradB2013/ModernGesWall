@@ -348,6 +348,7 @@ func main() {
 	createMarker()
 	_, protected = readLog()
 	update(nimAdd, "", "")
+	go watchDownloads()
 	setTimer.Call(wnd, 1, 300, 0) // restrict newly started programs quickly
 
 	var m message

@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include <wctype.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
 #include "../shared/protocol.h"
 
 static HANDLE gPort;
@@ -146,6 +149,10 @@ static void Apply(const wchar_t *file)
             if (!wcscmp(arg, L"manual")) msg->Level = GSW_LEVEL_MANUAL;
             else if (!wcscmp(arg, L"listed")) msg->Level = GSW_LEVEL_LISTED;
             else if (!wcscmp(arg, L"all")) msg->Level = GSW_LEVEL_ALL;
+            else goto bad;
+        } else if (!wcscmp(verb, L"trust-microsoft")) {
+            if (!wcscmp(arg, L"on")) msg->TrustMicrosoft = 1;
+            else if (!wcscmp(arg, L"off")) msg->TrustMicrosoft = 0;
             else goto bad;
         } else if (!wcscmp(verb, L"redirect")) {
             if (!wcscmp(arg, L"on")) msg->Redirect = 1;
@@ -453,6 +460,61 @@ static void Log(void)
     wprintf(L"%u denials since load\n", r.Total);
 }
 
+/* A valid embedded signature whose chain ends at a Microsoft root and whose signer is
+   Microsoft itself (the same roots also sign other vendors' drivers). */
+static BOOL SignedByMicrosoft(HANDLE file, const wchar_t *path)
+{
+    static const wchar_t *signers[] = { L"Microsoft Corporation", L"Microsoft Windows",
+                                        L"Microsoft Windows Publisher" };
+    WINTRUST_FILE_INFO info = { sizeof(info), path, file, NULL };
+    WINTRUST_DATA data = { sizeof(data) };
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    BOOL ok = FALSE;
+    data.dwUIChoice = WTD_UI_NONE;
+    data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    data.dwUnionChoice = WTD_CHOICE_FILE;
+    data.pFile = &info;
+    data.dwStateAction = WTD_STATEACTION_VERIFY;
+    data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+    if (WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &data) == ERROR_SUCCESS) {
+        CRYPT_PROVIDER_DATA *provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+        CRYPT_PROVIDER_SGNR *signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : NULL;
+        CRYPT_PROVIDER_CERT *cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : NULL;
+        CERT_CHAIN_POLICY_PARA para = { sizeof(para) };
+        CERT_CHAIN_POLICY_STATUS status = { sizeof(status) };
+        wchar_t name[256];
+        size_t i;
+        if (cert && CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, signer->pChainContext,
+                                                     &para, &status) && !status.dwError &&
+            CertGetNameString(cert->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, name, 256) > 1)
+            for (i = 0; i < ARRAYSIZE(signers); i++)
+                if (!wcscmp(name, signers[i])) ok = TRUE;
+    }
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &data);
+    return ok;
+}
+
+/* Exit 0 if the file was marked as verified, 2 if it is not Microsoft's. */
+static int TrustMicrosoft(const wchar_t *path)
+{
+    GSW_LABEL_MSG m = { { GSW_CMD_SET_LABEL } };
+    DWORD n, got;
+    HRESULT hr;
+    /* writing and deleting are refused while we hold this, so what we check is what we mark */
+    HANDLE file = CreateFile(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 1;
+    if (!SignedByMicrosoft(file, path)) { CloseHandle(file); return 2; }
+    n = GetFinalPathNameByHandle(file, m.Path, ARRAYSIZE(m.Path), VOLUME_NAME_NT);
+    if (!n || n >= ARRAYSIZE(m.Path)) { CloseHandle(file); return 1; }
+    m.Length = n;
+    m.Untrusted = 2;
+    hr = FilterSendMessage(gPort, &m, sizeof(m), NULL, 0, &got);
+    CloseHandle(file);
+    return FAILED(hr) ? 1 : 0;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     HRESULT hr;
@@ -466,6 +528,7 @@ int wmain(int argc, wchar_t **argv)
     else if (!wcscmp(argv[1], L"run") && argc >= 3) Run(argc - 2, argv + 2);
     else if (!wcscmp(argv[1], L"isolate") && argc == 3) Isolate(wcstoul(argv[2], NULL, 10));
     else if (!wcscmp(argv[1], L"log") && argc == 2) Log();
+    else if (!wcscmp(argv[1], L"trust-microsoft") && argc == 3) return TrustMicrosoft(argv[2]);
     else goto usage;
     CloseHandle(gPort);
     return 0;

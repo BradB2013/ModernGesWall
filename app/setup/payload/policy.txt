@@ -6,6 +6,8 @@
 level all
 # redirect changes to private copies instead of blocking (experimental): on | off
 redirect off
+# do not isolate downloaded programs verified as signed by Microsoft: on | off
+trust-microsoft off
 net internet
 
 # clipboard and windows of normal programs: block | allow

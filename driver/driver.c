@@ -4,8 +4,9 @@
 PFLT_FILTER gFilter;
 volatile LONG gNetMode = GSW_NET_INTERNET;
 volatile LONG gLevel = GSW_LEVEL_ALL;
+volatile LONG gTrustMicrosoft = 0;
 
-typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; ULONG App; ULONG Net; BOOLEAN Spawned; } PROC;
+typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; ULONG App; ULONG Net; BOOLEAN Spawned; BOOLEAN Guarded; } PROC;
 #define BUCKETS 256
 static LIST_ENTRY gProcs[BUCKETS];
 static KSPIN_LOCK gProcLock;
@@ -83,7 +84,7 @@ NTSTATUS ProcSet(HANDLE pid, BOOLEAN isolated)
         fresh->Isolated = isolated;
         fresh->Name[0] = 0;
         fresh->App = fresh->Net = 0;
-        fresh->Spawned = FALSE;
+        fresh->Spawned = fresh->Guarded = FALSE;
         InsertHeadList(&gProcs[Bucket(pid)], &fresh->Link);
         fresh = NULL;
     }
@@ -129,6 +130,25 @@ void ProcListIsolated(GSW_ISOLATED_REPLY *reply)
             if (p->Isolated && reply->Count < GSW_MAX_ISOLATED)
                 reply->Pids[reply->Count++] = HandleToULong(p->Pid);
         }
+    KeReleaseSpinLock(&gProcLock, irql);
+}
+
+BOOLEAN ProcIsGuarded(HANDLE pid)
+{
+    KIRQL irql; PROC *p; BOOLEAN r;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    r = p && p->Guarded;
+    KeReleaseSpinLock(&gProcLock, irql);
+    return r;
+}
+
+void ProcSetGuarded(HANDLE pid)
+{
+    KIRQL irql; PROC *p;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    if (p) p->Guarded = TRUE;
     KeReleaseSpinLock(&gProcLock, irql);
 }
 
@@ -317,6 +337,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     KeLeaveCriticalRegion();
     InterlockedExchange(&gNetMode, (LONG)msg->NetMode);
     InterlockedExchange(&gLevel, (LONG)msg->Level);
+    InterlockedExchange(&gTrustMicrosoft, msg->TrustMicrosoft != 0);
     ProcRefreshNet(ids, nets, apps);
     if (old) ExFreePoolWithTag(old, GSW_TAG);
     return STATUS_SUCCESS;
@@ -369,7 +390,8 @@ static NTSTATUS OnMessage(PVOID cookie, PVOID in, ULONG inLen, PVOID out, ULONG 
             if (m->Length == 0 || m->Length >= GSW_LABEL_PATH) break;
             path.Buffer = m->Path;
             path.Length = path.MaximumLength = (USHORT)(m->Length * sizeof(WCHAR));
-            status = FileSetLabel(&path, m->Untrusted != 0);
+            if (m->Untrusted > GSW_LABEL_BY_USER) break;
+            status = FileSetLabel(&path, (UCHAR)m->Untrusted);
         }
         break;
     case GSW_CMD_GET_ISOLATED:

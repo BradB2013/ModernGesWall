@@ -40,8 +40,19 @@ BOOLEAN ProcessIsElevated(PEPROCESS process);
 void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path);
 
 NTSTATUS FilesRegister(PDRIVER_OBJECT driver);
-BOOLEAN FileIsLabeled(PFILE_OBJECT file);
-NTSTATUS FileSetLabel(PUNICODE_STRING path, BOOLEAN untrusted);
+/* label values; see FileSetLabel */
+#define GSW_LABEL_UNTRUSTED 1 /* written by an isolated program */
+#define GSW_LABEL_MICROSOFT 2 /* since verified as signed by Microsoft */
+#define GSW_LABEL_BY_USER   3 /* marked untrusted by hand */
+extern volatile LONG gTrustMicrosoft;
+UCHAR FileLabel(PFILE_OBJECT file);
+BOOLEAN FileIsLabeled(PFILE_OBJECT file); /* TRUE if it counts as untrusted */
+NTSTATUS FileSetLabel(PUNICODE_STRING path, UCHAR value);
+/* script tools and browsers: never trusted for their signature alone */
+BOOLEAN IsHostImage(PCUNICODE_STRING image);
+/* a program let through for its signature is watched for untrusted libraries */
+BOOLEAN ProcIsGuarded(HANDLE pid);
+void ProcSetGuarded(HANDLE pid);
 NTSTATUS RegistryRegister(PDRIVER_OBJECT driver);
 void RegistryUnregister(void);
 NTSTATUS ProcessRegister(void);

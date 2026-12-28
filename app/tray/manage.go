@@ -208,11 +208,11 @@ func pickFile(title, label, pattern string) string {
 // ---- global settings ----
 
 var (
-	settings                     *dialog
-	levelButtons, netButtons     []uintptr
-	clipBox, winBox, redirectBox uintptr
-	levelValues                  = []string{"manual", "listed", "all"}
-	netValues                    = []string{"all", "internet", "none"}
+	settings                            *dialog
+	levelButtons, netButtons            []uintptr
+	clipBox, winBox, redirectBox, msBox uintptr
+	levelValues                         = []string{"manual", "listed", "all"}
+	netValues                           = []string{"all", "internet", "none"}
 )
 
 func settingsClick(id uintptr) {
@@ -222,6 +222,7 @@ func settingsClick(id uintptr) {
 		p.Level = chosen(levelButtons, levelValues, "all")
 		p.Net = chosen(netButtons, netValues, "internet")
 		p.Clipboard, p.Windows, p.Redirect = checked(clipBox), checked(winBox), checked(redirectBox)
+		p.TrustMicrosoft = checked(msBox)
 		if savePolicy(p) {
 			win.Box("Settings saved.", win.IconInf)
 		}
@@ -252,8 +253,9 @@ func showSettings() {
 		clipBox = d.add("BUTTON", "Block the clipboard", 3|0x20000, 10, 176, 460, 22, 30)
 		winBox = d.add("BUTTON", "Block access to other programs' windows", 3, 10, 202, 460, 22, 31)
 		redirectBox = d.add("BUTTON", "Redirect file changes to private copies (experimental)", 3, 10, 228, 460, 22, 32)
-		d.add("BUTTON", "Policy editor...", 0, 10, 270, 150, 30, 3)
-		d.add("BUTTON", "Redirected files...", 0, 170, 270, 160, 30, 4)
+		msBox = d.add("BUTTON", "Trust Microsoft-signed downloads (script tools and browsers stay isolated)", 3, 10, 254, 600, 22, 33)
+		d.add("BUTTON", "Policy editor...", 0, 10, 290, 150, 30, 3)
+		d.add("BUTTON", "Redirected files...", 0, 170, 290, 160, 30, 4)
 		d.add("BUTTON", "Save and apply", 0, 260, 350, 130, 30, 1)
 		d.add("BUTTON", "Undo changes", 0, 400, 350, 90, 30, 2)
 		settings = d
@@ -264,6 +266,7 @@ func showSettings() {
 	check(clipBox, p.Clipboard)
 	check(winBox, p.Windows)
 	check(redirectBox, p.Redirect)
+	check(msBox, p.TrustMicrosoft)
 	settings.show()
 }
 
@@ -528,14 +531,15 @@ func showRedirected() {
 
 const eaName = "$Kernel.GSW.Untrusted"
 
-func hasLabel(path string) bool {
+// labelValue is 0 (trusted), 1 (from an isolated program), 2 (verified Microsoft) or 3 (by hand).
+func labelValue(path string) byte {
 	if !strings.HasPrefix(path, `\\`) {
 		path = `\\?\` + path
 	}
 	// read extended attributes; do not follow links
 	h, err := syscall.CreateFile(win.U(path), 0x8, 7, nil, syscall.OPEN_EXISTING, 0x00200000, 0)
 	if err != nil {
-		return false
+		return 0
 	}
 	defer syscall.CloseHandle(h)
 	want := make([]byte, 5+len(eaName)+1) // FILE_GET_EA_INFORMATION
@@ -545,7 +549,17 @@ func hasLabel(path string) bool {
 	var iosb [2]uintptr
 	status, _, _ := ntQueryEa.Call(uintptr(h), uintptr(unsafe.Pointer(&iosb)), uintptr(unsafe.Pointer(&out[0])),
 		unsafe.Sizeof(out), 0, uintptr(unsafe.Pointer(&want[0])), uintptr(len(want)), 0, 1)
-	return int32(status) >= 0 && (out[6] != 0 || out[7] != 0) // value length
+	value := 8 + int(out[5]) + 1 // FILE_FULL_EA_INFORMATION: header, name, NUL, value
+	if int32(status) < 0 || (out[6] == 0 && out[7] == 0) || value >= len(out) {
+		return 0
+	}
+	return out[value]
+}
+
+// hasLabel reports whether the file counts as untrusted.
+func hasLabel(path string) bool {
+	v := labelValue(path)
+	return v != 0 && !(v == 2 && loadPolicy().TrustMicrosoft)
 }
 
 var (
@@ -624,7 +638,7 @@ func setLabel(path string, untrusted bool) error {
 	}
 	msg.Command, msg.Length = 5, uint32(len(nt)-1)
 	if untrusted {
-		msg.Untrusted = 1
+		msg.Untrusted = 3 // by hand: never trusted again for its signature
 	}
 	copy(msg.Path[:], nt)
 	var port syscall.Handle
