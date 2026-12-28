@@ -7,7 +7,7 @@
 #define GSW_MAX_RULES 512
 #define GSW_LOG_ENTRIES 64
 
-typedef enum { GSW_CMD_SET_POLICY = 1, GSW_CMD_ISOLATE = 2, GSW_CMD_GET_LOG = 3, GSW_CMD_GET_ISOLATED = 4 } GSW_COMMAND;
+typedef enum { GSW_CMD_SET_POLICY = 1, GSW_CMD_ISOLATE = 2, GSW_CMD_GET_LOG = 3, GSW_CMD_GET_ISOLATED = 4, GSW_CMD_SET_LABEL = 5 } GSW_COMMAND;
 typedef enum { GSW_NET_ALL = 0, GSW_NET_INTERNET = 1, GSW_NET_NONE = 2 } GSW_NET_MODE;
 
 typedef struct { unsigned int Command; } GSW_HEADER;
@@ -20,6 +20,8 @@ typedef struct {
 } GSW_POLICY_MSG;
 
 typedef struct { GSW_HEADER Header; unsigned int Pid; } GSW_ISOLATE_MSG;
+#define GSW_LABEL_PATH 1024
+typedef struct { GSW_HEADER Header; unsigned int Untrusted; unsigned int Length; GSW_WCHAR Path[GSW_LABEL_PATH]; } GSW_LABEL_MSG;
 #define GSW_MAX_ISOLATED 512
 typedef struct { unsigned int Count; unsigned int Pids[GSW_MAX_ISOLATED]; } GSW_ISOLATED_REPLY;
 

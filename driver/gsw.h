@@ -30,6 +30,7 @@ void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path);
 
 NTSTATUS FilesRegister(PDRIVER_OBJECT driver);
 BOOLEAN FileIsLabeled(PFILE_OBJECT file);
+NTSTATUS FileSetLabel(PUNICODE_STRING path, BOOLEAN untrusted);
 NTSTATUS RegistryRegister(PDRIVER_OBJECT driver);
 void RegistryUnregister(void);
 NTSTATUS ProcessRegister(void);

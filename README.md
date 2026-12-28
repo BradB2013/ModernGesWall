@@ -30,6 +30,10 @@ Rules are not saved across reboots; run `apply` again after loading.
 
 - Tray: yellow pop-up for blocked actions (click to open history) an "Isolated programs" window with End task buttons, and "Run isolated...".
 
+- Right-click a program or shortcut: "Run isolated" (Windows 11: under "Show more options").
+- A red frame marks the active window of an isolated program.
+- Tray: Settings screen and Untrusted files window.
+
 ## Not yet equal to GeSWall
 - Keyboard logging and screen capture are not blocked.
 - Clipboard and window limits use job objects: they fail for processes already in another job

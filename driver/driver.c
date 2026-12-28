@@ -243,6 +243,16 @@ static NTSTATUS OnMessage(PVOID cookie, PVOID in, ULONG inLen, PVOID out, ULONG 
             }
         }
         break;
+    case GSW_CMD_SET_LABEL:
+        if (inLen >= sizeof(GSW_LABEL_MSG)) {
+            GSW_LABEL_MSG *m = copy;
+            UNICODE_STRING path;
+            if (m->Length == 0 || m->Length >= GSW_LABEL_PATH) break;
+            path.Buffer = m->Path;
+            path.Length = path.MaximumLength = (USHORT)(m->Length * sizeof(WCHAR));
+            status = FileSetLabel(&path, m->Untrusted != 0);
+        }
+        break;
     case GSW_CMD_GET_ISOLATED:
         if (out && outLen >= sizeof(GSW_ISOLATED_REPLY)) {
             GSW_ISOLATED_REPLY *list = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*list), GSW_TAG);

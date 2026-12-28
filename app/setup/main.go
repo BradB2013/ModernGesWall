@@ -108,6 +108,15 @@ func install() error {
 		"/tr", `"`+tray+`"`, "/f"); err != nil {
 		return err
 	}
+	for _, class := range []string{"exefile", "lnkfile"} {
+		key := `HKLM\SOFTWARE\Classes\` + class + `\shell\GswRun`
+		if err := run("reg.exe", "add", key, "/ve", "/d", "Run isolated", "/f"); err != nil {
+			return err
+		}
+		if err := run("reg.exe", "add", key+`\command`, "/ve", "/d", `"`+tray+`" /run "%1"`, "/f"); err != nil {
+			return err
+		}
+	}
 	if err := exec.Command(tray).Start(); err != nil {
 		return err
 	}
@@ -117,6 +126,9 @@ func install() error {
 }
 
 func uninstall() {
+	for _, class := range []string{"exefile", "lnkfile"} {
+		_ = run("reg.exe", "delete", `HKLM\SOFTWARE\Classes\`+class+`\shell\GswRun`, "/f")
+	}
 	_ = run("fltmc.exe", "unload", "gsw")
 	_ = run("sc.exe", "delete", "gsw")
 	_ = run("schtasks.exe", "/delete", "/tn", "GSW Tray", "/f")

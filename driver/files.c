@@ -77,17 +77,42 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
     return wantsWrite ? FLT_PREOP_SUCCESS_WITH_CALLBACK : FLT_PREOP_SUCCESS_NO_CALLBACK;
 }
 
-static void Label(PFILE_OBJECT file)
+static NTSTATUS WriteLabel(PFILE_OBJECT file, BOOLEAN untrusted)
 {
     UCHAR buf[sizeof(FILE_FULL_EA_INFORMATION) + sizeof(EA_NAME) + 1] = { 0 };
     PFILE_FULL_EA_INFORMATION ea = (PFILE_FULL_EA_INFORMATION)buf;
     ea->EaNameLength = sizeof(EA_NAME) - 1;
-    ea->EaValueLength = 1;
+    ea->EaValueLength = untrusted ? 1 : 0; /* an empty value removes the EA */
     RtlCopyMemory(ea->EaName, EA_NAME, sizeof(EA_NAME));
-    ea->EaName[sizeof(EA_NAME)] = 1;
+    if (untrusted) ea->EaName[sizeof(EA_NAME)] = 1;
+    return FsRtlSetKernelEaFile(file, ea,
+        FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + sizeof(EA_NAME) + ea->EaValueLength);
+}
+
+static void Label(PFILE_OBJECT file)
+{
     /* best effort: volumes without EA support simply stay unlabeled */
-    (void)FsRtlSetKernelEaFile(file, ea,
-        FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + sizeof(EA_NAME) + 1);
+    (void)WriteLabel(file, TRUE);
+}
+
+/* administrator request from the control port */
+NTSTATUS FileSetLabel(PUNICODE_STRING path, BOOLEAN untrusted)
+{
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE handle;
+    PFILE_OBJECT file;
+    NTSTATUS status;
+    InitializeObjectAttributes(&oa, path, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    status = FltCreateFileEx(gFilter, NULL, &handle, &file, FILE_READ_EA | FILE_WRITE_EA | SYNCHRONIZE,
+        &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0,
+        IO_IGNORE_SHARE_ACCESS_CHECK);
+    if (!NT_SUCCESS(status)) return status;
+    status = WriteLabel(file, untrusted);
+    ObDereferenceObject(file);
+    FltClose(handle);
+    return status;
 }
 
 BOOLEAN FileIsLabeled(PFILE_OBJECT file)

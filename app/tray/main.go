@@ -106,7 +106,7 @@ const (
 	nifMessage, nifIcon       = 1, 2
 	nifTip, nifInfo           = 4, 0x10
 
-	menuHistory, menuRun, menuStart, menuStop, menuExit, menuList, menuBrowse = 1, 2, 3, 4, 5, 6, 7
+	menuHistory, menuRun, menuStart, menuStop, menuExit, menuList, menuBrowse, menuSettings, menuFiles = 1, 2, 3, 4, 5, 6, 7, 8, 9
 )
 
 var (
@@ -233,6 +233,8 @@ func menu(wnd uintptr) {
 		appendMenu.Call(m, 0, id, uintptr(unsafe.Pointer(win.U(text))))
 	}
 	add(menuList, "Isolated programs")
+	add(menuFiles, "Untrusted files...")
+	add(menuSettings, "Settings...")
 	add(menuHistory, "Open history")
 	if protected {
 		add(menuBrowse, "Run isolated...")
@@ -250,6 +252,10 @@ func menu(wnd uintptr) {
 	switch id {
 	case menuBrowse:
 		runIsolated()
+	case menuSettings:
+		showSettings()
+	case menuFiles:
+		showFiles()
 	case menuList:
 		showList()
 	case menuHistory:
@@ -296,13 +302,18 @@ func main() {
 	if !win.Elevate() {
 		return
 	}
+	ole32.NewProc("OleInitialize").Call(0) // shortcuts and the folder picker
+	exe, _ := os.Executable()
+	dir = filepath.Dir(exe)
+	// Explorer's right-click "Run isolated" starts us this way
+	if len(os.Args) == 3 && os.Args[1] == "/run" {
+		runTarget(os.Args[2])
+		return
+	}
 	_, _, err := createMutex.Call(0, 0, uintptr(unsafe.Pointer(win.U(`Local\GswTray`))))
 	if err == syscall.ERROR_ALREADY_EXISTS {
 		return
 	}
-	exe, _ := os.Executable()
-	dir = filepath.Dir(exe)
-
 	class := wndClass{WndProc: syscall.NewCallback(wndProc), ClassName: win.U("GswTray")}
 	class.Size = uint32(unsafe.Sizeof(class))
 	registerClass.Call(uintptr(unsafe.Pointer(&class)))
@@ -315,6 +326,7 @@ func main() {
 	nid.Size = uint32(unsafe.Sizeof(nid))
 	openJob()
 	createWindows()
+	createMarker()
 	_, protected = readLog()
 	update(nimAdd, "", "")
 	setTimer.Call(wnd, 1, 1000, 0)

@@ -61,7 +61,7 @@ func runIsolated() {
 	}
 	o.Size = uint32(unsafe.Sizeof(o))
 	if r, _, _ := openFileName.Call(uintptr(unsafe.Pointer(&o))); r != 0 {
-		ctl("run", syscall.UTF16ToString(file[:]))
+		runTarget(syscall.UTF16ToString(file[:]))
 	}
 }
 
