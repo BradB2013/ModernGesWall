@@ -19,6 +19,7 @@ BOOLEAN ProcIsIsolated(HANDLE pid);
 BOOLEAN ProcIsKnown(HANDLE pid);
 NTSTATUS ProcSet(HANDLE pid, BOOLEAN isolated);
 void ProcRemove(HANDLE pid);
+void ProcListIsolated(GSW_ISOLATED_REPLY *reply);
 
 /* policy (IRQL <= APC_LEVEL) */
 GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path);

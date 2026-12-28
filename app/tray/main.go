@@ -164,6 +164,7 @@ func describe(e *logEntry) string {
 }
 
 func poll() {
+	restrictNew()
 	r, ok := readLog()
 	if ok != protected {
 		protected = ok
@@ -307,6 +308,7 @@ func main() {
 	icon, _, _ := loadIcon.Call(0, 32518 /* IDI_SHIELD */)
 	nid = notifyData{Wnd: wnd, ID: 1, CallbackMessage: wmTray, Icon: icon}
 	nid.Size = uint32(unsafe.Sizeof(nid))
+	openJob()
 	_, protected = readLog()
 	update(nimAdd, "", "")
 	setTimer.Call(wnd, 1, 1000, 0)

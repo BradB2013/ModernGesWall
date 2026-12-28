@@ -26,8 +26,13 @@ Rules are not saved across reboots; run `apply` again after loading.
 - Network: outbound blocking of private ranges, or everything.
 - Files they create or open for writing are labeled (NTFS kernel EA); running a labeled exe isolates it.
 
+- Clipboard and other programs' windows: blocked unless the policy says `allow`.
+
 ## Not yet equal to GeSWall
-- Window, keyboard and clipboard isolation.
+- Keyboard logging and screen capture are not blocked.
+- Clipboard and window limits use job objects: they fail for processes already in another job
+  (noted in history), may break programs that sandbox themselves, and reach automatically
+  isolated programs up to a second late.
 - Brokered escapes: COM servers, services, Task Scheduler, WMI, named pipes, ALPC.
 - Scripts and documents that carry the label (only executables are isolated by it).
 - DLLs loaded from labeled files into trusted processes.

@@ -88,6 +88,11 @@ static void Apply(const wchar_t *file)
         while (*arg == L' ' || *arg == L'\t') arg++;
         for (len = wcslen(arg); len && (arg[len - 1] == L' ' || arg[len - 1] == L'\t'); ) arg[--len] = 0;
 
+        /* enforced by user-mode job limits, not by the driver */
+        if (!wcscmp(verb, L"clipboard") || !wcscmp(verb, L"windows")) {
+            if (wcscmp(arg, L"block") && wcscmp(arg, L"allow")) goto bad;
+            continue;
+        }
         if (!wcscmp(verb, L"net")) {
             if (!wcscmp(arg, L"all")) msg->NetMode = GSW_NET_ALL;
             else if (!wcscmp(arg, L"internet")) msg->NetMode = GSW_NET_INTERNET;
@@ -124,13 +129,53 @@ static void Isolate(DWORD pid)
     Send(&m, sizeof(m), NULL, 0);
 }
 
-/* Start a program with the desktop user's (unelevated) token, isolated before its first instruction. */
+/* UI limits from policy.txt beside this program; both are blocked unless a line says allow. */
+static DWORD UiLimits(void)
+{
+    DWORD clip = JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+    DWORD wins = JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+                 JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_GLOBALATOMS |
+                 JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS;
+    wchar_t path[MAX_PATH], line[1024], verb[32], arg[32], *slash;
+    FILE *f;
+    DWORD n = GetModuleFileName(NULL, path, MAX_PATH);
+    if (!n || n >= MAX_PATH || !(slash = wcsrchr(path, L'\\'))) return clip | wins;
+    if (wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"policy.txt") ||
+        _wfopen_s(&f, path, L"rt, ccs=UTF-8"))
+        return clip | wins;
+    while (fgetws(line, 1024, f)) {
+        if (swscanf_s(line, L"%31ls %31ls", verb, 32, arg, 32) != 2 || wcscmp(arg, L"allow")) continue;
+        if (!wcscmp(verb, L"clipboard")) clip = 0;
+        if (!wcscmp(verb, L"windows")) wins = 0;
+    }
+    fclose(f);
+    return clip | wins;
+}
+
+/* One job shared by all isolated programs; the tray keeps its name alive. */
+static BOOL Restrict(HANDLE process)
+{
+    JOBOBJECT_BASIC_UI_RESTRICTIONS ui = { UiLimits() };
+    HANDLE job;
+    BOOL ok;
+    if (!ui.UIRestrictionsClass) return TRUE;
+    job = CreateJobObject(NULL, L"Local\\GswUiJob");
+    if (!job) return FALSE;
+    ok = SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui)) &&
+         AssignProcessToJobObject(job, process);
+    CloseHandle(job); /* the job lives as long as its processes */
+    return ok;
+}
+
+/* Start a program as a child of the desktop shell (so unelevated), isolated before it runs. */
 static void Run(int argc, wchar_t **argv)
 {
     static wchar_t cmd[32767];
-    HANDLE shell, token, primary;
-    STARTUPINFO si = { sizeof(si) };
+    wchar_t home[MAX_PATH];
+    HANDLE shell;
+    STARTUPINFOEX si = { 0 };
     PROCESS_INFORMATION pi;
+    SIZE_T attrSize = 0;
     DWORD shellPid = 0;
     size_t used = 0;
     int i;
@@ -142,17 +187,31 @@ static void Run(int argc, wchar_t **argv)
         used += n;
     }
     GetWindowThreadProcessId(GetShellWindow(), &shellPid);
-    shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid);
-    if (!shell || !OpenProcessToken(shell, TOKEN_DUPLICATE, &token) ||
-        !DuplicateTokenEx(token, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &primary))
-        Die(L"getting desktop user token", GetLastError());
-    if (!CreateProcessWithTokenW(primary, LOGON_WITH_PROFILE, NULL, cmd, CREATE_SUSPENDED, NULL, NULL, &si, &pi))
+    shell = OpenProcess(PROCESS_CREATE_PROCESS, FALSE, shellPid);
+    if (!shell) Die(L"opening the desktop shell", GetLastError());
+
+    si.StartupInfo.cb = sizeof(si);
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attrSize);
+    si.lpAttributeList = malloc(attrSize);
+    if (!si.lpAttributeList || !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attrSize) ||
+        !UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+                                   &shell, sizeof(shell), NULL, NULL))
+        Die(L"preparing program start", GetLastError());
+    if (!GetEnvironmentVariable(L"USERPROFILE", home, MAX_PATH)) wcscpy_s(home, MAX_PATH, L"C:\\");
+    if (!CreateProcess(NULL, cmd, NULL, NULL, FALSE,
+                       CREATE_SUSPENDED | CREATE_NEW_CONSOLE | EXTENDED_STARTUPINFO_PRESENT,
+                       NULL, home, &si.StartupInfo, &pi))
         Die(L"starting program", GetLastError());
     {
         GSW_ISOLATE_MSG m = { { GSW_CMD_ISOLATE }, pi.dwProcessId };
         DWORD got;
         HRESULT hr = FilterSendMessage(gPort, &m, sizeof(m), NULL, 0, &got);
         if (FAILED(hr)) { TerminateProcess(pi.hProcess, 1); Die(L"isolating", (unsigned long)hr); }
+    }
+    if (!Restrict(pi.hProcess)) {
+        DWORD error = GetLastError();
+        TerminateProcess(pi.hProcess, 1);
+        Die(L"restricting clipboard and windows", error);
     }
     ResumeThread(pi.hThread);
     wprintf(L"isolated pid %lu\n", pi.dwProcessId);

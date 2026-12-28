@@ -1,0 +1,135 @@
+//go:build windows
+
+// Clipboard and window isolation for processes the driver isolated on its own.
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"gsw/internal/win"
+)
+
+// must match shared/protocol.h and ctl/gswctl.c
+const (
+	cmdGetIsolated = 4
+	maxIsolated    = 512
+
+	uiClipboard = 0x02 | 0x04
+	uiWindows   = 0x01 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80
+)
+
+type isolatedReply struct {
+	Count uint32
+	Pids  [maxIsolated]uint32
+}
+
+var (
+	createJob    = kernel32.NewProc("CreateJobObjectW")
+	setJobInfo   = kernel32.NewProc("SetInformationJobObject")
+	assignJob    = kernel32.NewProc("AssignProcessToJobObject")
+	processInJob = kernel32.NewProc("IsProcessInJob")
+
+	uiJob   uintptr
+	handled = map[uint32]bool{}
+)
+
+func uiLimits() uint32 {
+	clip, wins := uint32(uiClipboard), uint32(uiWindows)
+	data, err := os.ReadFile(filepath.Join(dir, "policy.txt"))
+	if err == nil {
+		for _, line := range strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n") {
+			f := strings.Fields(line)
+			if len(f) != 2 || f[1] != "allow" {
+				continue
+			}
+			switch f[0] {
+			case "clipboard":
+				clip = 0
+			case "windows":
+				wins = 0
+			}
+		}
+	}
+	return clip | wins
+}
+
+func isolatedPids() []uint32 {
+	var port syscall.Handle
+	hr, _, _ := connect.Call(uintptr(unsafe.Pointer(win.U(`\GswPort`))), 0, 0, 0, 0, uintptr(unsafe.Pointer(&port)))
+	if int32(hr) < 0 {
+		return nil
+	}
+	defer syscall.CloseHandle(port)
+	cmd := uint32(cmdGetIsolated)
+	reply := new(isolatedReply)
+	var got uint32
+	hr, _, _ = send.Call(uintptr(port), uintptr(unsafe.Pointer(&cmd)), 4,
+		uintptr(unsafe.Pointer(reply)), unsafe.Sizeof(*reply), uintptr(unsafe.Pointer(&got)))
+	if int32(hr) < 0 || reply.Count > maxIsolated {
+		return nil
+	}
+	return reply.Pids[:reply.Count]
+}
+
+// openJob creates the shared job at startup so its name stays valid for gswctl.
+func openJob() {
+	uiJob, _, _ = createJob.Call(0, uintptr(unsafe.Pointer(win.U(`Local\GswUiJob`))))
+}
+
+func restrict(pid, limits uint32) error {
+	// SET_QUOTA | TERMINATE | QUERY_LIMITED_INFORMATION
+	h, err := syscall.OpenProcess(0x0100|0x0001|0x1000, false, pid)
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(h)
+	var in int32
+	processInJob.Call(uintptr(h), uiJob, uintptr(unsafe.Pointer(&in)))
+	if in != 0 {
+		return nil // started by gswctl, or inherited from its parent
+	}
+	if r, _, e := setJobInfo.Call(uiJob, 4 /* basic UI restrictions */, uintptr(unsafe.Pointer(&limits)), 4); r == 0 {
+		return e
+	}
+	if r, _, e := assignJob.Call(uiJob, uintptr(h)); r == 0 {
+		return e
+	}
+	return nil
+}
+
+// restrictNew applies the limits to isolated processes seen for the first time.
+func restrictNew() {
+	if uiJob == 0 {
+		return
+	}
+	live := map[uint32]bool{}
+	var limits uint32
+	for i, pid := range isolatedPids() {
+		if i == 0 {
+			limits = uiLimits()
+		}
+		live[pid] = true
+		if handled[pid] || limits == 0 {
+			continue
+		}
+		if err := restrict(pid, limits); err != nil {
+			note(fmt.Sprintf("pid %d: could not restrict clipboard and windows: %v", pid, err))
+		}
+	}
+	handled = live
+}
+
+func note(text string) {
+	f, err := os.OpenFile(filepath.Join(dir, "history.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s  %s\r\n", time.Now().Format("2006-01-02 15:04:05"), text)
+}

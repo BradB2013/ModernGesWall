@@ -95,6 +95,19 @@ void ProcRemove(HANDLE pid)
     if (p) ExFreePoolWithTag(p, GSW_TAG);
 }
 
+void ProcListIsolated(GSW_ISOLATED_REPLY *reply)
+{
+    KIRQL irql; ULONG i; PLIST_ENTRY e;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    for (i = 0; i < BUCKETS; i++)
+        for (e = gProcs[i].Flink; e != &gProcs[i]; e = e->Flink) {
+            PROC *p = CONTAINING_RECORD(e, PROC, Link);
+            if (p->Isolated && reply->Count < GSW_MAX_ISOLATED)
+                reply->Pids[reply->Count++] = HandleToULong(p->Pid);
+        }
+    KeReleaseSpinLock(&gProcLock, irql);
+}
+
 GSW_CLASS PolicyClass(GSW_KIND kind, PCUNICODE_STRING path)
 {
     GSW_CLASS c;
@@ -203,6 +216,21 @@ static NTSTATUS OnMessage(PVOID cookie, PVOID in, ULONG inLen, PVOID out, ULONG 
                 status = ProcessIsElevated(process) ? STATUS_NOT_SUPPORTED : ProcSet(pid, TRUE);
                 ObDereferenceObject(process);
             }
+        }
+        break;
+    case GSW_CMD_GET_ISOLATED:
+        if (out && outLen >= sizeof(GSW_ISOLATED_REPLY)) {
+            GSW_ISOLATED_REPLY *list = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*list), GSW_TAG);
+            if (!list) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            ProcListIsolated(list); /* ExAllocatePool2 zeroed it */
+            __try {
+                RtlCopyMemory(out, list, sizeof(*list));
+                *retLen = sizeof(*list);
+                status = STATUS_SUCCESS;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                status = GetExceptionCode();
+            }
+            ExFreePoolWithTag(list, GSW_TAG);
         }
         break;
     case GSW_CMD_GET_LOG:

@@ -4,6 +4,11 @@
 # network: all | internet (blocks private/LAN addresses) | none
 net internet
 
+# clipboard and windows of normal programs: block | allow
+# Set both to allow for programs that fail to start isolated (web browsers may).
+clipboard block
+windows   block
+
 writable  %USERPROFILE%\Downloads
 writable  %USERPROFILE%\AppData\Local\Temp
 writable  %USERPROFILE%\AppData\LocalLow
