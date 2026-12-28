@@ -126,8 +126,7 @@ func sizedFont(height int, weight uintptr) uintptr {
 }
 
 func createMain() {
-	sideBrush, _, _ = solidBrush.Call(0x37251F)   // dark slate, 0xBBGGRR
-	accentBrush, _, _ = solidBrush.Call(0xC9731A) // blue
+	sideBrush, _, _ = solidBrush.Call(0x37251F) // dark slate, 0xBBGGRR
 	whiteBrush, _, _ = stockObj.Call(0)
 	titleFont, bigFont = sizedFont(24, 600), sizedFont(20, 600)
 

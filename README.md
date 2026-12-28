@@ -67,7 +67,7 @@ gsw.admx, so they appear in gpedit.msc under Computer Configuration > Administra
 ModernGesWall. Extra rules listed there add to the user's rules; a more specific user rule can still
 take precedence over a broader one.
 
-**Launch prompts** (`ask on|off`): when a program is stopped because it must run isolated (on
+**Launch prompts** (`ask on|off`, Allow or Deny, themed like the notifications): when a program is stopped because it must run isolated (on
 administrator desktops), a question offers to start it isolated. Arguments are not carried over.
 
 The main window shows everyday pages; "Show advanced" adds policy rules, trust rules and file lists.

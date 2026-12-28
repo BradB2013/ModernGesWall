@@ -267,9 +267,8 @@ func offerRun(path string) {
 	if !strings.EqualFold(filepath.Ext(path), ".exe") {
 		return
 	}
-	if win.Box("This program was stopped because it must run isolated:\n\n"+clean(path)+
-		"\n\nStart it isolated, without administrator rights?",
-		win.YesNo|win.IconWrn|win.DefNo|0x40000|0x10000 /* on top, in front */) == win.IDYes {
+	if allowOrDeny("Do you want to run this application isolated?\n\n" + clean(filepath.Base(path)) + "\n" +
+		clean(path) + "\n\nAllow starts it isolated, without administrator rights. Deny leaves it stopped.") {
 		ctl("run", path)
 	}
 }

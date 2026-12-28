@@ -34,7 +34,13 @@ func U(s string) *uint16 {
 	return p
 }
 
+// Themed, when set, shows messages in the program's own style.
+var Themed func(text string, flags uintptr) int
+
 func Box(text string, flags uintptr) int {
+	if Themed != nil {
+		return Themed(text, flags)
+	}
 	r, _, _ := messageBox.Call(0, uintptr(unsafe.Pointer(U(text))), uintptr(unsafe.Pointer(U("GSW"))), flags)
 	return int(r)
 }

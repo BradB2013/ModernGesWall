@@ -327,6 +327,7 @@ func main() {
 	ole32.NewProc("OleInitialize").Call(0) // shortcuts and the folder picker
 	exe, _ := os.Executable()
 	dir = filepath.Dir(exe)
+	win.Themed = themedBox
 	// Explorer's right-click "Run isolated" starts us this way
 	if len(os.Args) == 3 && os.Args[1] == "/run" {
 		runTarget(os.Args[2])

@@ -329,10 +329,20 @@ func font(weight uintptr) uintptr {
 	return f
 }
 
-func createWindows() {
+// createTheme makes the fonts and colours the popups share.
+func createTheme() {
+	if plainFont != 0 {
+		return
+	}
 	plainFont, boldFont = font(400), font(700)
 	headerBrush, _, _ = solidBrush.Call(0x66D9FF) // gold
 	bodyBrush, _, _ = solidBrush.Call(0xCCFFFF)   // pale yellow
+
+	accentBrush, _, _ = solidBrush.Call(0xC9731A) // blue
+}
+
+func createWindows() {
+	createTheme()
 
 	newClass("GswPopup", syscall.NewCallback(popupProc), 0)
 	// topmost, no taskbar button, no activation; borderless popup with a thin frame
