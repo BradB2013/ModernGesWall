@@ -151,7 +151,7 @@ static volatile LONG gCopySerial;
    under a temporary name, so a half-written copy is never used. */
 static NTSTATUS MakeCopy(PCFLT_RELATED_OBJECTS objs, PFILE_OBJECT original, PUNICODE_STRING copy)
 {
-    OPENED out;
+    OPENED out = { 0 };
     UNICODE_STRING temp;
     FILE_DISPOSITION_INFORMATION gone = { TRUE };
     PFILE_RENAME_INFORMATION rename;
