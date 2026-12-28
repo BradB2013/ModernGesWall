@@ -65,6 +65,8 @@ var (
 	plainFont, boldFont     uintptr
 	headerBrush, bodyBrush  uintptr
 	listShown               string
+	rowPids                 []uint32 // PID behind each list row, 0 for headings
+	endButton, endAllButton uintptr
 )
 
 // clean drops control characters from names chosen by untrusted programs.
@@ -227,12 +229,15 @@ func refreshList() {
 		return // window closed
 	}
 	var rows []string
+	pids := map[string]uint32{}
 	for _, pid := range isolatedPids() {
 		path := imagePath(pid)
 		if path == "" {
 			continue // already gone
 		}
-		rows = append(rows, fmt.Sprintf("%s\t%d\t%s", clean(filepath.Base(path)), pid, clean(path)))
+		row := fmt.Sprintf("%s\t%d\t%s", clean(filepath.Base(path)), pid, clean(path))
+		rows = append(rows, row)
+		pids[row] = pid
 	}
 	sort.Slice(rows, func(i, j int) bool { return strings.ToLower(rows[i]) < strings.ToLower(rows[j]) })
 	now := "shown\n" + strings.Join(rows, "\n")
@@ -243,6 +248,13 @@ func refreshList() {
 		return // avoid flicker and keep the scroll position
 	}
 	listShown = now
+	// remember selection and scroll position across the rebuild
+	var selected uint32
+	if i, _, _ := sendMessage.Call(listBox, 0x188, 0, 0); int(i) >= 0 && int(i) < len(rowPids) {
+		selected = rowPids[i]
+	}
+	top, _, _ := sendMessage.Call(listBox, 0x18E, 0, 0)
+	rowPids = nil
 	sendMessage.Call(listBox, 0x184, 0, 0)
 	switch {
 	case !protected:
@@ -251,9 +263,15 @@ func refreshList() {
 		addRow("No programs are running isolated.")
 	default:
 		addRow("Program\tPID\tLocation")
+		rowPids = append(rowPids, 0)
 		for _, r := range rows {
 			addRow(r)
+			rowPids = append(rowPids, pids[r])
+			if pids[r] == selected {
+				sendMessage.Call(listBox, 0x186 /* select */, uintptr(len(rowPids)-1), 0)
+			}
 		}
+		sendMessage.Call(listBox, 0x197 /* scroll */, top, 0)
 	}
 }
 
@@ -267,7 +285,21 @@ func showList() {
 func listProc(wnd, msg, wparam, lparam uintptr) uintptr {
 	switch msg {
 	case 0x0005: // size
-		moveWindow.Call(listBox, 0, 0, lparam&0xffff, lparam>>16&0xffff, 1)
+		w, h := lparam&0xffff, lparam>>16&0xffff
+		if h < 44 {
+			return 0
+		}
+		moveWindow.Call(listBox, 0, 0, w, h-44, 1)
+		moveWindow.Call(endButton, 8, h-36, 120, 28, 1)
+		moveWindow.Call(endAllButton, 136, h-36, 140, 28, 1)
+		return 0
+	case 0x0111: // button click
+		switch wparam & 0xffff {
+		case 1:
+			endSelected()
+		case 2:
+			endAll()
+		}
 		return 0
 	case 0x0010: // close: just hide
 		listShown = ""
@@ -306,10 +338,21 @@ func createWindows() {
 		uintptr(unsafe.Pointer(win.U("GSW - Isolated programs"))),
 		0x00CF0000 /* overlapped window */, 200, 200, 760, 360, 0, 0, 0, 0)
 	listBox, _, _ = createWindow.Call(0, uintptr(unsafe.Pointer(win.U("LISTBOX"))), 0,
-		0x40000000|0x10000000|0x00200000|0x00100000|0x4000|0x100|0x80,
+		0x40000000|0x10000000|0x00200000|0x00100000|0x100|0x80,
 		0, 0, 744, 320, listWnd, 0, 0, 0)
 	sendMessage.Call(listBox, 0x30 /* set font */, plainFont, 1)
 	tabs := [2]int32{110, 150}
 	sendMessage.Call(listBox, 0x192, 2, uintptr(unsafe.Pointer(&tabs[0])))
 	sendMessage.Call(listBox, 0x194 /* horizontal extent */, 1400, 0)
+	button := func(text string, id uintptr) uintptr {
+		b, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(win.U("BUTTON"))), uintptr(unsafe.Pointer(win.U(text))),
+			0x40000000|0x10000000, 0, 0, 120, 28, listWnd, id, 0, 0)
+		sendMessage.Call(b, 0x30, plainFont, 1)
+		return b
+	}
+	endButton, endAllButton = button("End task", 1), button("End all isolated", 2)
+	// lay out now that the buttons exist
+	var r rect
+	clientRect.Call(listWnd, uintptr(unsafe.Pointer(&r)))
+	listProc(listWnd, 0x0005, 0, uintptr(r.Right)|uintptr(r.Bottom)<<16)
 }

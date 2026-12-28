@@ -106,7 +106,7 @@ const (
 	nifMessage, nifIcon       = 1, 2
 	nifTip, nifInfo           = 4, 0x10
 
-	menuHistory, menuRun, menuStart, menuStop, menuExit, menuList = 1, 2, 3, 4, 5, 6
+	menuHistory, menuRun, menuStart, menuStop, menuExit, menuList, menuBrowse = 1, 2, 3, 4, 5, 6, 7
 )
 
 var (
@@ -235,6 +235,7 @@ func menu(wnd uintptr) {
 	add(menuList, "Isolated programs")
 	add(menuHistory, "Open history")
 	if protected {
+		add(menuBrowse, "Run isolated...")
 		add(menuRun, "Open isolated Command Prompt")
 		add(menuStop, "Stop protection")
 	} else {
@@ -247,6 +248,8 @@ func menu(wnd uintptr) {
 	id, _, _ := trackMenu.Call(m, 0x100 /* return the id */, uintptr(p.X), uintptr(p.Y), 0, wnd, 0)
 	destroyMenu.Call(m)
 	switch id {
+	case menuBrowse:
+		runIsolated()
 	case menuList:
 		showList()
 	case menuHistory:

@@ -28,7 +28,7 @@ Rules are not saved across reboots; run `apply` again after loading.
 
 - Clipboard and other programs' windows: blocked unless the policy says `allow`.
 
-- Tray: yellow pop-up for blocked actions (click to open history) and an "Isolated programs" window.
+- Tray: yellow pop-up for blocked actions (click to open history) an "Isolated programs" window with End task buttons, and "Run isolated...".
 
 ## Not yet equal to GeSWall
 - Keyboard logging and screen capture are not blocked.

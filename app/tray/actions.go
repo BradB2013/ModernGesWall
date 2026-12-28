@@ -1,0 +1,124 @@
+//go:build windows
+
+// "Run isolated..." and ending isolated programs.
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"syscall"
+	"unsafe"
+
+	"gsw/internal/win"
+)
+
+var (
+	openFileName = syscall.NewLazyDLL("comdlg32.dll").NewProc("GetOpenFileNameW")
+	terminate    = kernel32.NewProc("TerminateProcess")
+	browsing     bool
+)
+
+// layout of OPENFILENAMEW
+type openFile struct {
+	Size                       uint32
+	Owner, Instance            uintptr
+	Filter, CustomFilter       *uint16
+	MaxCustFilter, FilterIndex uint32
+	File                       *uint16
+	MaxFile                    uint32
+	FileTitle                  *uint16
+	MaxFileTitle               uint32
+	InitialDir, Title          *uint16
+	Flags                      uint32
+	FileOffset, FileExtension  uint16
+	DefExt                     *uint16
+	CustData, Hook             uintptr
+	TemplateName               *uint16
+	Reserved                   uintptr
+	DwReserved, FlagsEx        uint32
+}
+
+func runIsolated() {
+	if browsing {
+		return
+	}
+	browsing = true
+	defer func() { browsing = false }()
+
+	// pairs of label and pattern, each NUL terminated, with a final extra NUL
+	var filter []uint16
+	for _, s := range []string{"Programs (*.exe)", "*.exe"} {
+		u, _ := syscall.UTF16FromString(s)
+		filter = append(filter, u...)
+	}
+	filter = append(filter, 0)
+	var file [1024]uint16
+	o := openFile{
+		Filter: &filter[0], File: &file[0], MaxFile: uint32(len(file)),
+		Title: win.U("Choose a program to run isolated"),
+		// explorer style, must exist, no read-only box, keep our directory
+		Flags: 0x80000 | 0x1000 | 0x4 | 0x8,
+	}
+	o.Size = uint32(unsafe.Sizeof(o))
+	if r, _, _ := openFileName.Call(uintptr(unsafe.Pointer(&o))); r != 0 {
+		ctl("run", syscall.UTF16ToString(file[:]))
+	}
+}
+
+// endProcess kills pid only if the driver still lists it as isolated.
+func endProcess(pid uint32) error {
+	h, err := syscall.OpenProcess(0x1 /* terminate */, false, pid)
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(h)
+	// checked while holding the handle, so the PID cannot be reused in between
+	for _, p := range isolatedPids() {
+		if p == pid {
+			if r, _, e := terminate.Call(uintptr(h), 1); r == 0 {
+				return e
+			}
+			note(fmt.Sprintf("ended isolated pid %d", pid))
+			return nil
+		}
+	}
+	return fmt.Errorf("pid %d is no longer isolated", pid)
+}
+
+func endSelected() {
+	i, _, _ := sendMessage.Call(listBox, 0x188 /* current selection */, 0, 0)
+	if int(i) < 0 || int(i) >= len(rowPids) || rowPids[i] == 0 {
+		win.Box("Select a program in the list first.", win.IconInf)
+		return
+	}
+	pid := rowPids[i] // copy: the list can refresh while the question is open
+	name := clean(filepath.Base(imagePath(pid)))
+	q := fmt.Sprintf("End %s (PID %d)? Unsaved work will be lost.", name, pid)
+	if win.Box(q, win.YesNo|win.IconWrn|win.DefNo) != win.IDYes {
+		return
+	}
+	if err := endProcess(pid); err != nil {
+		win.Box("Could not end it: "+err.Error(), win.IconErr)
+	}
+	refreshList()
+}
+
+func endAll() {
+	if win.Box("End ALL isolated programs? Unsaved work will be lost.", win.YesNo|win.IconWrn|win.DefNo) != win.IDYes {
+		return
+	}
+	failed := 0
+	// a second pass catches programs started during the first
+	for pass := 0; pass < 2; pass++ {
+		failed = 0
+		for _, pid := range isolatedPids() {
+			if imagePath(pid) != "" && endProcess(pid) != nil {
+				failed++
+			}
+		}
+	}
+	if failed > 0 {
+		win.Box(fmt.Sprintf("%d program(s) could not be ended.", failed), win.IconWrn)
+	}
+	refreshList()
+}
