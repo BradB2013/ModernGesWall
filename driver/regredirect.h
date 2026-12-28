@@ -140,7 +140,7 @@ static BOOLEAN HasValue(HANDLE key, PUNICODE_STRING value, ULONG *type)
 }
 
 /* Give the program this private key as the result of its open or create. Takes the handle. */
-static NTSTATUS HandOut(PREG_CREATE_KEY_INFORMATION info, HANDLE key, ULONG disposition)
+static NTSTATUS HandOut(PREG_CREATE_KEY_INFORMATION info, HANDLE key, BOOLEAN create, ULONG disposition)
 {
     OBJECT_HANDLE_INFORMATION access;
     PVOID object = NULL;
@@ -152,7 +152,8 @@ static NTSTATUS HandOut(PREG_CREATE_KEY_INFORMATION info, HANDLE key, ULONG disp
         return STATUS_ACCESS_DENIED;
     }
     __try {
-        if (info->Disposition) *info->Disposition = disposition;
+        /* only a create has somewhere to report this */
+        if (create && info->Disposition) *info->Disposition = disposition;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         ObDereferenceObject(object);
         return GetExceptionCode();
@@ -178,7 +179,7 @@ static BOOLEAN RedirectNewKey(PREG_CREATE_KEY_INFORMATION info, PUNICODE_STRING 
 
     if (!ShadowPath(full, &path, &fixedBytes)) return FALSE;
     if (NT_SUCCESS(OpenStore(&path, access, FALSE, &key))) {
-        *result = HandOut(info, key, REG_OPENED_EXISTING_KEY);
+        *result = HandOut(info, key, create, REG_OPENED_EXISTING_KEY);
         handled = TRUE;
         goto done;
     }
@@ -214,7 +215,7 @@ static BOOLEAN RedirectNewKey(PREG_CREATE_KEY_INFORMATION info, PUNICODE_STRING 
             OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_FORCE_ACCESS_CHECK, NULL, NULL);
         status = ZwCreateKey(&key, access, &oa, 0, NULL, options, &disposition);
     }
-    *result = NT_SUCCESS(status) ? HandOut(info, key, disposition) : status;
+    *result = NT_SUCCESS(status) ? HandOut(info, key, create, disposition) : status;
     handled = TRUE;
 done:
     ExFreePoolWithTag(path.Buffer, GSW_TAG);
