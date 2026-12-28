@@ -61,6 +61,9 @@ static BOOLEAN Check(PFLT_CALLBACK_DATA data, BOOLEAN wantsWrite, BOOLEAN wantsR
     GSW_CLASS cls;
     NTSTATUS status = FltGetFileNameInformation(data,
         FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info);
+    /* No name because the folder does not exist: let Windows say "not found". Nothing can be
+       opened or created there, and programs treat "access denied" very differently. */
+    if (status == STATUS_OBJECT_PATH_NOT_FOUND) return TRUE;
     if (!NT_SUCCESS(status)) { /* fail closed */
         LogDeny(GSW_DENY_FILE, ULongToHandle(FltGetRequestorProcessId(data)),
                 &data->Iopb->TargetFileObject->FileName);
