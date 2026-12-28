@@ -32,8 +32,13 @@ static BOOLEAN OwnStore(PCUNICODE_STRING name, ULONG64 who); /* regredirect.h */
 
 static BOOLEAN MayDo(PCUNICODE_STRING name, BOOLEAN write)
 {
+    /* A private application hive, such as a Store app's own settings. It can only be reached
+       by a program that loaded the file itself, so the file rules already decide who that is. */
+    UNICODE_STRING private = RTL_CONSTANT_STRING(L"\\REGISTRY\\A\\");
     ULONG64 who = ProcApp(PsGetCurrentProcessId());
-    GSW_CLASS cls = PolicyClass(GSW_KIND_REG, name, who);
+    GSW_CLASS cls;
+    if (RtlPrefixUnicodeString(&private, name, TRUE)) return TRUE;
+    cls = PolicyClass(GSW_KIND_REG, name, who);
     return GswAllowed(cls, write) || (cls == GSW_CLASS_DEFAULT && OwnStore(name, who));
 }
 
