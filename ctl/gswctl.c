@@ -410,6 +410,32 @@ static BOOL IsPowerful(HANDLE process)
     return elevation.TokenIsElevated || level > SECURITY_MANDATORY_MEDIUM_RID;
 }
 
+static BOOL SameUser(HANDLE process)
+{
+    HANDLE theirs, own;
+    TOKEN_USER *a, *b;
+    BOOL same;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &theirs) ||
+        !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &own))
+        Die(L"checking who is signed in", GetLastError());
+    a = TokenData(theirs, TokenUser);
+    b = TokenData(own, TokenUser);
+    same = EqualSid(a->User.Sid, b->User.Sid);
+    free(a);
+    free(b);
+    CloseHandle(theirs);
+    CloseHandle(own);
+    return same;
+}
+
+/* Whether to start a program from a cut-down copy of our own sign-in. A child of the desktop
+   shell is only needed when we are signed in as someone else than the desktop's user. Started
+   that way from an administrator tool, Edge has been seen to stop at once. */
+static BOOL UseOwnToken(HANDLE shell)
+{
+    return IsPowerful(shell) || (IsPowerful(GetCurrentProcess()) && SameUser(shell));
+}
+
 /* A copy of our own sign-in without administrator rights: the Administrators group is
    deny-only, privileges are removed and integrity is Medium. */
 /* Which way of removing rights; 1 is what "run" uses, the others exist for token-test. */
@@ -506,7 +532,7 @@ static void Isolate(DWORD pid)
     if (FAILED(hr)) IsolationFailed(hr);
 }
 
-/* Start a program as a child of the desktop shell (so unelevated), isolated before it runs. */
+/* Start a program without administrator rights, isolated before it runs. */
 /* isolate = FALSE is a diagnostic: start it the same way, without administrator rights,
    but with no isolation, to tell launch problems from rule problems. */
 static void Run(int argc, wchar_t **argv, BOOL isolate)
@@ -540,9 +566,8 @@ static void Run(int argc, wchar_t **argv, BOOL isolate)
         Die(L"preparing program start", GetLastError());
     if (!GetEnvironmentVariable(L"USERPROFILE", home, MAX_PATH)) wcscpy_s(home, MAX_PATH, L"C:\\");
     if (!isolate)
-        wprintf(L"Way of starting: %ls\n", IsPowerful(shell) ? L"reduced rights" : L"child of the desktop");
-    if (IsPowerful(shell)) {
-        /* the desktop is elevated, so a child of it would be too */
+        wprintf(L"Way of starting: %ls\n", UseOwnToken(shell) ? L"reduced rights" : L"child of the desktop");
+    if (UseOwnToken(shell)) {
         SECURITY_ATTRIBUTES sa = { 0 };
         STARTUPINFO plain = { sizeof(plain) };
         HANDLE token = LimitedToken(&sa);
