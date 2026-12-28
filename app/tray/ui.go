@@ -110,10 +110,26 @@ func restrict(pid, limits uint32) error {
 	if in != 0 {
 		return nil // started by gswctl, or inherited from its parent
 	}
-	if r, _, e := setJobInfo.Call(uiJob, 4 /* basic UI restrictions */, uintptr(unsafe.Pointer(&limits)), 4); r == 0 {
+	// Store apps arrive inside a job of their own. Putting one in the shared job would
+	// nest it, and Windows would then refuse the limits to everything started later.
+	var any int32
+	processInJob.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&any)))
+	if any == 0 && limitJob(uiJob, uintptr(h), limits) == nil {
+		return nil
+	}
+	own, _, e := createJob.Call(0, 0)
+	if own == 0 {
 		return e
 	}
-	if r, _, e := assignJob.Call(uiJob, uintptr(h)); r == 0 {
+	defer syscall.CloseHandle(syscall.Handle(own)) // the job lives as long as its processes
+	return limitJob(own, uintptr(h), limits)
+}
+
+func limitJob(job, process uintptr, limits uint32) error {
+	if r, _, e := setJobInfo.Call(job, 4 /* basic UI restrictions */, uintptr(unsafe.Pointer(&limits)), 4); r == 0 {
+		return e
+	}
+	if r, _, e := assignJob.Call(job, process); r == 0 {
 		return e
 	}
 	return nil

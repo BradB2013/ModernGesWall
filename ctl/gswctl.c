@@ -365,21 +365,31 @@ static DWORD UiLimits(const wchar_t *program, BOOL *exempt)
     return clip | wins;
 }
 
-/* One job shared by all isolated programs; the tray keeps its name alive. */
+static BOOL Limit(const wchar_t *jobName, HANDLE process, JOBOBJECT_BASIC_UI_RESTRICTIONS *ui)
+{
+    HANDLE job = CreateJobObject(NULL, jobName);
+    BOOL ok;
+    DWORD error;
+    if (!job) return FALSE;
+    ok = SetInformationJobObject(job, JobObjectBasicUIRestrictions, ui, sizeof(*ui)) &&
+         AssignProcessToJobObject(job, process);
+    error = GetLastError();
+    CloseHandle(job); /* the job lives as long as its processes */
+    SetLastError(error);
+    return ok;
+}
+
+/* One job shared by all isolated programs; the tray keeps its name alive. A program
+   that was already in a job (Store apps are) leaves the shared one nested, and Windows
+   then refuses its limits, so fall back to a job of this program's own. */
 static BOOL Restrict(HANDLE process, const wchar_t *program)
 {
     JOBOBJECT_BASIC_UI_RESTRICTIONS ui = { 0 };
-    BOOL exempt, ok;
-    HANDLE job;
+    BOOL exempt;
     ui.UIRestrictionsClass = UiLimits(program, &exempt);
     if (exempt) return TRUE; /* what it launches is in no job, so the tray restricts it */
     if (!ui.UIRestrictionsClass) return TRUE;
-    job = CreateJobObject(NULL, L"Local\\GswUiJob");
-    if (!job) return FALSE;
-    ok = SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui)) &&
-         AssignProcessToJobObject(job, process);
-    CloseHandle(job); /* the job lives as long as its processes */
-    return ok;
+    return Limit(L"Local\\GswUiJob", process, &ui) || Limit(NULL, process, &ui);
 }
 
 static void *TokenData(HANDLE token, TOKEN_INFORMATION_CLASS what)
