@@ -292,7 +292,7 @@ static void OnQueriedKey(PREG_POST_OPERATION_INFORMATION post)
         PKEY_FULL_INFORMATION full = info->KeyInformation;
         count = &full->Values; name = &full->MaxValueNameLen; data = &full->MaxValueDataLen;
     } else if (info->KeyInformationClass == KeyCachedInformation &&
-               info->Length >= FIELD_OFFSET(KEY_CACHED_INFORMATION, NameLength)) {
+               info->Length >= (ULONG)FIELD_OFFSET(KEY_CACHED_INFORMATION, NameLength)) {
         PKEY_CACHED_INFORMATION cached = info->KeyInformation;
         count = &cached->Values; name = &cached->MaxValueNameLen; data = &cached->MaxValueDataLen;
     } else {
