@@ -28,9 +28,18 @@ static void LogKey(PCUNICODE_STRING name, PCWSTR operation)
     LogDeny(GSW_DENY_REG, PsGetCurrentProcessId(), &text);
 }
 
+static BOOLEAN OwnStore(PCUNICODE_STRING name, ULONG64 who); /* regredirect.h */
+
+static BOOLEAN MayDo(PCUNICODE_STRING name, BOOLEAN write)
+{
+    ULONG64 who = ProcApp(PsGetCurrentProcessId());
+    GSW_CLASS cls = PolicyClass(GSW_KIND_REG, name, who);
+    return GswAllowed(cls, write) || (cls == GSW_CLASS_DEFAULT && OwnStore(name, who));
+}
+
 static NTSTATUS Decide(PCUNICODE_STRING name, BOOLEAN write, PCWSTR operation)
 {
-    if (GswAllowed(PolicyClass(GSW_KIND_REG, name, ProcApp(PsGetCurrentProcessId())), write)) return STATUS_SUCCESS;
+    if (MayDo(name, write)) return STATUS_SUCCESS;
     LogKey(name, operation);
     return STATUS_ACCESS_DENIED;
 }
@@ -72,7 +81,7 @@ static NTSTATUS CheckValue(PVOID object, PUNICODE_STRING value, ULONG type, PVOI
         LogKey(NULL, operation);
         return STATUS_ACCESS_DENIED;
     }
-    if (GswAllowed(PolicyClass(GSW_KIND_REG, name, ProcApp(PsGetCurrentProcessId())), TRUE)) {
+    if (MayDo(name, TRUE)) {
         status = STATUS_SUCCESS;
     } else {
         status = RedirectValue(object, name, value, type, data, size, remove);
@@ -145,9 +154,19 @@ static NTSTATUS CheckOpen(PREG_CREATE_KEY_INFORMATION info, BOOLEAN create)
             if (part.Length) RtlAppendUnicodeToString(&full, L"\\");
         }
         RtlAppendUnicodeStringToString(&full, &part);
-        /* creating a missing key is a change */
-        write = create && !KeyExists(&full);
-        status = Decide(&full, write, write ? L"create" : L"read");
+        while (full.Length > sizeof(WCHAR) && full.Buffer[full.Length / sizeof(WCHAR) - 1] == L'\\')
+            full.Length -= sizeof(WCHAR);
+        /* a link in the private store could lead our own writes to a real key */
+        if (create && (((PREG_CREATE_KEY_INFORMATION_V1)info)->Options & REG_OPTION_CREATE_LINK)) {
+            LogKey(&full, L"create link");
+        } else {
+            BOOLEAN exists = KeyExists(&full);
+            if (exists || !RedirectNewKey(info, &full, create, &status)) {
+                /* creating a missing key is a change */
+                write = create && !exists;
+                status = Decide(&full, write, write ? L"create" : L"read");
+            }
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         status = STATUS_ACCESS_DENIED;
         LogKey(NULL, L"open failed");
@@ -183,6 +202,8 @@ static NTSTATUS OnRegistry(PVOID context, PVOID argument1, PVOID argument2)
     }
     case RegNtPreQueryValueKey:
         return OnQueryValue(argument2);
+    case RegNtPreEnumerateKey:
+        return OnEnumerateKey(argument2);
     case RegNtPreEnumerateValueKey:
         return OnEnumerateValue(argument2);
     case RegNtPostQueryKey:
