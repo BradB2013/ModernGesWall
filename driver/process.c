@@ -206,6 +206,10 @@ static void OnProcess(PEPROCESS process, HANDLE pid, PPS_CREATE_NOTIFY_INFO info
                   (level == GSW_LEVEL_ALL && info->FileObject &&
                    (FileIsLabeled(info->FileObject) ||
                     FileIsForeign(info->FileObject, image ? &image->Name : NULL)));
+        /* a viewer opening a downloaded document is isolated before it reads it */
+        if (!isolate && level == GSW_LEVEL_ALL && !(gDiag & GSW_DIAG_LABELS) && image && info->CommandLine &&
+            !IsDocumentExempt(&image->Name) && NamesUntrustedDocument(info->CommandLine))
+            isolate = TRUE;
         /* downloaded but signed by Microsoft: allowed, unless it is a tool that runs other content */
         label = !isolate && level == GSW_LEVEL_ALL && info->FileObject ? FileLabel(info->FileObject) : 0;
         if (LabelVerified(label)) {

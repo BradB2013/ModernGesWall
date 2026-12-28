@@ -119,6 +119,106 @@ BOOLEAN IsHostImage(PCUNICODE_STRING image)
     return FALSE;
 }
 
+/* Programs that handle documents without showing them: the shell, search and antivirus, and
+   our own tools. Browsers are left out too: a new one hands the file to the copy already
+   running, so isolating it only breaks the hand-off. */
+BOOLEAN IsDocumentExempt(PCUNICODE_STRING image)
+{
+    static const PCWSTR names[] = { L"\\explorer.exe", L"\\searchprotocolhost.exe", L"\\searchfilterhost.exe",
+        L"\\msmpeng.exe", L"\\gswctl.exe", L"\\gsw-tray.exe", L"\\msedge.exe", L"\\chrome.exe",
+        L"\\firefox.exe", L"\\iexplore.exe" };
+    ULONG i;
+    for (i = 0; i < RTL_NUMBER_OF(names); i++)
+        if (EndsWith(image, names[i])) return TRUE;
+    return FALSE;
+}
+
+static BOOLEAN IsDocument(PCUNICODE_STRING file)
+{
+    static const PCWSTR types[] = { L".pdf", L".doc", L".docx", L".docm", L".dot", L".dotm", L".xls", L".xlsx",
+        L".xlsm", L".xlsb", L".csv", L".ppt", L".pptx", L".pptm", L".pps", L".ppsx", L".rtf", L".odt", L".ods",
+        L".odp", L".txt", L".htm", L".html", L".mht", L".mhtml", L".svg", L".xml", L".chm", L".one", L".pub",
+        L".xps", L".zip", L".rar", L".7z", L".iso", L".img" };
+    ULONG i;
+    for (i = 0; i < RTL_NUMBER_OF(types); i++)
+        if (EndsWith(file, types[i])) return TRUE;
+    return FALSE;
+}
+
+/* a file named on a command line, by its drive or network path */
+static BOOLEAN IsUntrustedFile(PCUNICODE_STRING path)
+{
+    UNICODE_STRING nt = { 0 };
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE handle;
+    PFILE_OBJECT file;
+    PFLT_FILE_NAME_INFORMATION info;
+    BOOLEAN untrusted = FALSE;
+    BOOLEAN share = path->Buffer[0] == L'\\';
+    ULONG bytes = path->Length + 16 * sizeof(WCHAR);
+
+    if (bytes > 0xFFFE) return FALSE;
+    nt.Buffer = ExAllocatePool2(POOL_FLAG_PAGED, bytes, GSW_TAG);
+    if (!nt.Buffer) return FALSE;
+    nt.MaximumLength = (USHORT)bytes;
+    RtlAppendUnicodeToString(&nt, share ? L"\\??\\UNC" : L"\\??\\");
+    if (share) {
+        UNICODE_STRING rest = *path; /* from the second backslash */
+        rest.Buffer++;
+        rest.Length -= sizeof(WCHAR);
+        rest.MaximumLength = rest.Length;
+        RtlAppendUnicodeStringToString(&nt, &rest);
+    } else {
+        RtlAppendUnicodeStringToString(&nt, path);
+    }
+    InitializeObjectAttributes(&oa, &nt, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(FltCreateFileEx(gFilter, NULL, &handle, &file, FILE_READ_EA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0, IO_IGNORE_SHARE_ACCESS_CHECK))) {
+        untrusted = FileIsLabeled(file);
+        if (!untrusted && NT_SUCCESS(FltGetFileNameInformationUnsafe(file, NULL,
+                FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info))) {
+            untrusted = FileIsForeign(file, &info->Name);
+            FltReleaseFileNameInformation(info);
+        }
+        ObDereferenceObject(file);
+        FltClose(handle);
+    }
+    ExFreePoolWithTag(nt.Buffer, GSW_TAG);
+    return untrusted;
+}
+
+/* TRUE if a program is being started with an untrusted document to open. Arguments are split at
+   spaces outside quotes; the first one is the program itself. */
+BOOLEAN NamesUntrustedDocument(PCUNICODE_STRING line)
+{
+    USHORT n = line->Length / sizeof(WCHAR), i = 0, start, checked = 0;
+    BOOLEAN first = TRUE;
+    while (i < n && checked < 8) {
+        UNICODE_STRING arg;
+        BOOLEAN quoted = FALSE;
+        while (i < n && line->Buffer[i] == L' ') i++;
+        start = i;
+        while (i < n && (quoted || line->Buffer[i] != L' ')) {
+            if (line->Buffer[i] == L'"') quoted = !quoted;
+            i++;
+        }
+        arg.Buffer = line->Buffer + start;
+        arg.Length = (USHORT)((i - start) * sizeof(WCHAR));
+        if (first) { first = FALSE; continue; }
+        if (arg.Length && arg.Buffer[0] == L'"') { arg.Buffer++; arg.Length -= sizeof(WCHAR); }
+        if (arg.Length && arg.Buffer[arg.Length / sizeof(WCHAR) - 1] == L'"') arg.Length -= sizeof(WCHAR);
+        arg.MaximumLength = arg.Length;
+        if (arg.Length < 4 * sizeof(WCHAR) || !IsDocument(&arg) ||
+            !(arg.Buffer[1] == L':' && arg.Buffer[2] == L'\\') && !(arg.Buffer[0] == L'\\' && arg.Buffer[1] == L'\\'))
+            continue;
+        checked++;
+        if (IsUntrustedFile(&arg)) return TRUE;
+    }
+    return FALSE;
+}
+
 /* a program that runs the content of other files */
 static BOOLEAN IsScriptHost(void)
 {

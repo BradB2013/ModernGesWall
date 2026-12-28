@@ -108,7 +108,9 @@ without the clipboard and window locks (`ui allow` in its application entry).
   (noted in history), may break programs that sandbox themselves, and reach automatically
   isolated programs up to a second late.
 - Brokered escapes: COM servers, services, Task Scheduler, WMI, named pipes, ALPC.
-- Scripts and documents that carry the label (only executables are isolated by it).
+- Documents are isolated only when a program is started with their full path on its command
+  line (a double-click). A program already running, Store apps opened without a path, and
+  browsers are not covered.
 - DLLs loaded from labeled files into trusted processes.
 - Inbound network rules.
 - Policy database, management console.

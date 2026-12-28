@@ -61,6 +61,9 @@ BOOLEAN FileIsLabeled(PFILE_OBJECT file); /* TRUE if it counts as untrusted */
 NTSTATUS FileSetLabel(PUNICODE_STRING path, UCHAR value);
 /* script tools and browsers: never trusted for their signature alone */
 BOOLEAN IsHostImage(PCUNICODE_STRING image);
+/* a program started to open a downloaded or untrusted document */
+BOOLEAN IsDocumentExempt(PCUNICODE_STRING image);
+BOOLEAN NamesUntrustedDocument(PCUNICODE_STRING commandLine);
 /* a program let through for its signature is watched for untrusted libraries */
 BOOLEAN ProcIsGuarded(HANDLE pid);
 void ProcSetGuarded(HANDLE pid);
