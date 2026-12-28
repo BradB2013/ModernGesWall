@@ -51,6 +51,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'tray build failed' }
           go build -ldflags '-H windowsgui' -o ..\out\gsw-setup.exe .\setup
           if ($LASTEXITCODE) { throw 'setup build failed' }
+          go build -ldflags '-H windowsgui' -o ..\out\gsw-lite.exe .\lite
+          if ($LASTEXITCODE) { throw 'lite build failed' }
           Pop-Location
       - uses: actions/upload-artifact@v4
         with:
@@ -61,3 +63,7 @@ jobs:
         with:
           name: gswctl
           path: app/setup/payload/gswctl.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gsw-lite
+          path: out/gsw-lite.exe

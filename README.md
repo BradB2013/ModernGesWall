@@ -102,6 +102,12 @@ stay isolated, and a trusted program that loads an untrusted library is isolated
 **Isolated Browsing** in the tray starts Edge with its own profile in %LOCALAPPDATA%\GswEdge and
 without the clipboard and window locks (`ui allow` in its application entry).
 
+## Lite edition (preview)
+`gsw-lite.exe` is portable and loads no driver, so it needs neither test mode nor administrator
+rights. It restricts only programs started from its window: reduced rights, clipboard and window
+limits and, in strict mode, low integrity. It does not isolate downloads, hide files from reading,
+redirect changes, block the network, or show alerts.
+
 ## Not yet equal to GeSWall
 - Screen capture and raw keyboard input are not blocked.
 - Clipboard and window limits use job objects: they fail for processes already in another job
