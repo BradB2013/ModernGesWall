@@ -223,6 +223,8 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
     wantsRead = (access & READ_ACCESS_BITS) != 0;
     /* complete-if-oplocked would deadlock the copying and labeling below */
     if (wantsWrite && (options & FILE_COMPLETE_IF_OPLOCKED)) {
+        LogDeny(GSW_DENY_FILE, ULongToHandle(FltGetRequestorProcessId(data)),
+                &data->Iopb->TargetFileObject->FileName);
         data->IoStatus.Status = STATUS_ACCESS_DENIED;
         data->IoStatus.Information = 0;
         return FLT_PREOP_COMPLETE;
@@ -235,6 +237,10 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
     }
 
     /* by-ID opens have no path to match */
+    if (options & FILE_OPEN_BY_FILE_ID) {
+        UNICODE_STRING byId = RTL_CONSTANT_STRING(L"(a file opened by its ID number)");
+        LogDeny(GSW_DENY_FILE, ULongToHandle(FltGetRequestorProcessId(data)), &byId);
+    }
     if ((options & FILE_OPEN_BY_FILE_ID) ||
         !Check(data, wantsWrite, wantsRead)) {
         data->IoStatus.Status = STATUS_ACCESS_DENIED;

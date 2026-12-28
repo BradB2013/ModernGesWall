@@ -20,7 +20,7 @@ import (
 // must match shared/protocol.h
 const (
 	maxPath    = 260
-	logEntries = 64
+	logEntries = 256
 	cmdGetLog  = 3
 )
 
