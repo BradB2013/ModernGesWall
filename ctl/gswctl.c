@@ -918,11 +918,47 @@ static int TrustSigned(const wchar_t *path)
     return FAILED(hr) ? 1 : 0;
 }
 
+/* A diagnostic, not isolation: does Windows itself stop a low integrity program from
+   asking Explorer to start things? Opens a console that runs the check and stays open. */
+static void LowTest(void)
+{
+    wchar_t cmd[] = L"cmd.exe /k whoami /groups | findstr /c:\"Mandatory Label\" & "
+        L"powershell -NoProfile -c \"$ExecutionContext.SessionState.LanguageMode; "
+        L"$w=[activator]::CreateInstance([type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39')); "
+        L"$w.Item().Document.Application.ShellExecute('notepad.exe')\"";
+    SECURITY_ATTRIBUTES sa = { 0 };
+    STARTUPINFO si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    BYTE low[SECURITY_MAX_SID_SIZE];
+    DWORD lowSize = sizeof(low);
+    TOKEN_MANDATORY_LABEL label = { { low, SE_GROUP_INTEGRITY } };
+    wchar_t temp[MAX_PATH], home[MAX_PATH];
+    HANDLE token = LimitedToken(&sa);
+
+    if (!CreateWellKnownSid(WinLowLabelSid, NULL, low, &lowSize) ||
+        !SetTokenInformation(token, TokenIntegrityLevel, &label, sizeof(label) + GetLengthSid(low)))
+        Die(L"lowering integrity", GetLastError());
+    /* PowerShell restricts itself if it cannot write its temporary folder */
+    if (ExpandEnvironmentStrings(L"%USERPROFILE%\\AppData\\LocalLow\\Temp", temp, MAX_PATH)) {
+        CreateDirectory(temp, NULL);
+        SetEnvironmentVariable(L"TEMP", temp);
+        SetEnvironmentVariable(L"TMP", temp);
+    }
+    if (!GetEnvironmentVariable(L"USERPROFILE", home, MAX_PATH)) wcscpy_s(home, MAX_PATH, L"C:\\");
+    if (!CreateProcessAsUser(token, NULL, cmd, &sa, &sa, FALSE, CREATE_NEW_CONSOLE, NULL, home, &si, &pi))
+        StartFailed();
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(token);
+    LocalFree(sa.lpSecurityDescriptor);
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     HRESULT hr;
     if (argc < 2) goto usage;
     if (!wcscmp(argv[1], L"token-test") && argc == 3) { TokenTest(_wtoi(argv[2])); return 0; }
+    if (!wcscmp(argv[1], L"low-test") && argc == 2) { LowTest(); return 0; }
     if (!wcscmp(argv[1], L"signer") && argc == 3) return PrintSigner(argv[2]);
     if ((!wcscmp(argv[1], L"privacy-test") || !wcscmp(argv[1], L"key-watch"))) { KeyWatch(); return 0; }
     hr = FilterConnectCommunicationPort(GSW_PORT_NAME, 0, NULL, 0, NULL, &gPort);
