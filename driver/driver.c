@@ -137,7 +137,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
 {
     GSW_RULE *rules = NULL, *old;
     unsigned int count, i;
-    if (size < FIELD_OFFSET(GSW_POLICY_MSG, Rules)) return STATUS_INVALID_PARAMETER;
+    if (size < (ULONG)FIELD_OFFSET(GSW_POLICY_MSG, Rules)) return STATUS_INVALID_PARAMETER;
     count = msg->Count;
     if (count > GSW_MAX_RULES || msg->NetMode > GSW_NET_NONE ||
         size < FIELD_OFFSET(GSW_POLICY_MSG, Rules) + count * sizeof(GSW_RULE))
