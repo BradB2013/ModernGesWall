@@ -4,8 +4,11 @@
 static LARGE_INTEGER gCookie;
 static BOOLEAN gRegistered;
 
+/* Not MAXIMUM_ALLOWED: Windows opens HKLM and HKCU that way just to read, and refusing it
+   breaks DNS and much else. Every change made through such a handle is still checked below
+   (set, delete, rename, security), and so is creating a key. */
 #define KEY_WRITE_BITS (KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_CREATE_LINK | DELETE | WRITE_DAC | \
-    WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED)
+    WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL)
 
 static NTSTATUS Decide(PCUNICODE_STRING name, BOOLEAN write)
 {
