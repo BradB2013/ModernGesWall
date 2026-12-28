@@ -35,11 +35,13 @@ Rules are not saved across reboots; run `apply` again after loading.
 - Tray: Settings screen and Untrusted files window.
 
 - Policy editor: per-application start mode, network and Allow / Read only / Deny / Redirect rules.
-- File redirection (off by default): changes go to private copies under %LOCALAPPDATA%\GswRedirect.
-  Limits: copies do not appear in the original folder's listings; renaming a new file over an
-  original is blocked; isolated programs cannot create junctions or symbolic links;
-  each application sees only its own copies; the store is in the profile of the user who
-  applied the policy; deleting a copy brings the original back; system drive only; 64 MB per file.
+- File redirection (off by default): changes go to private copies under
+  %LOCALAPPDATA%\GswRedirect. Folder listings show isolated programs their private
+  copies and new files. Limits: renaming a new file over an original is blocked;
+  isolated programs cannot create junctions or symbolic links; each application sees
+  only its own copies; the store is in the profile of the user who applied the policy;
+  deleting a copy brings the original back; system drive only; 64 MB per file. new
+  folders cannot be created in redirected places.
 
 On a desktop with administrator rights (UAC off or the built-in Administrator), Run
 isolated removes those rights from the program it starts. Programs that start isolated
@@ -86,7 +88,7 @@ Command Prompt, shows what such a program sees.
 **Devices**: isolated programs have no administrator rights, so Windows itself refuses raw disk and
 driver access; writes to USB drives follow the file rules. Camera and microphone are not covered.
 
-Not yet matching classic GeSWall: registry redirection, merged folder listings,
+Not yet matching classic GeSWall: registry redirection,
 rules for other named system objects, screen capture protection.
 
 **Trust Microsoft-signed downloads** (off by default): the tray verifies downloaded .exe files and
@@ -104,7 +106,7 @@ without the clipboard and window locks (`ui allow` in its application entry).
 - Brokered escapes: COM servers, services, Task Scheduler, WMI, named pipes, ALPC.
 - Scripts and documents that carry the label (only executables are isolated by it).
 - DLLs loaded from labeled files into trusted processes.
-- Registry redirection, merged folder listings, inbound network rules.
+- Registry redirection, inbound network rules.
 - Policy database, management console.
 - Elevated programs cannot be isolated; they are refused.
 - Labels are usually lost when a file is copied.

@@ -413,16 +413,25 @@ static FLT_PREOP_CALLBACK_STATUS PreFsControl(PFLT_CALLBACK_DATA data, PCFLT_REL
     return Deny(data, NULL);
 }
 
+#include "dirmerge.h"
+
+static const FLT_CONTEXT_REGISTRATION Contexts[] = {
+    { FLT_STREAMHANDLE_CONTEXT, 0, CleanupListing, sizeof(LISTING), GSW_TAG },
+    { FLT_CONTEXT_END }
+};
+
 static const FLT_OPERATION_REGISTRATION Ops[] = {
     { IRP_MJ_FILE_SYSTEM_CONTROL, 0, PreFsControl, NULL },
     { IRP_MJ_CREATE, 0, PreCreate, PostCreate },
     { IRP_MJ_SET_INFORMATION, 0, PreSetInfo, NULL },
+    { IRP_MJ_DIRECTORY_CONTROL, 0, PreDirectory, PostDirectory },
+    { IRP_MJ_CLEANUP, 0, PreCleanup, NULL },
     { IRP_MJ_OPERATION_END }
 };
 
 static const FLT_REGISTRATION Registration = {
     sizeof(FLT_REGISTRATION), FLT_REGISTRATION_VERSION, FLTFL_REGISTRATION_SUPPORT_NPFS_MSFS,
-    NULL, Ops, Unload,
+    Contexts, Ops, Unload,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
