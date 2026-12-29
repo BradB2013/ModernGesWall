@@ -35,8 +35,8 @@ Rules are not saved across reboots; run `apply` again after loading.
 - Tray: Settings screen and Untrusted files window.
 
 - Policy editor: per-application start mode, network and Allow / Read only / Deny / Redirect rules.
-- Extra protection (Settings, Advanced): low integrity for isolated programs, which closes
-  the Explorer COM escape but stops redirection; isolating a running program that opens an
+- Extra protection (Settings, Advanced): low integrity for isolated programs (on in new installs), which closes
+  the COM, scheduled task and WMI escapes but stops redirection; isolating a running program that opens an
   untrusted document; keeping the untrusted mark on copies. Uninstalling restores the folders
   it marked.
 - Rule library: ready-made application rules to browse and import.

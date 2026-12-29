@@ -16,7 +16,7 @@ net internet
 
 # extra protection: on | off
 # isolated programs also run at Windows low integrity (redirected copies then do not work)
-low-integrity off
+low-integrity on
 # isolate a running program when it opens a downloaded or untrusted document
 isolate-on-open off
 # copies of untrusted files stay untrusted
