@@ -103,6 +103,68 @@ done:
     return elevated;
 }
 
+/* Browsers keep their level: their own sandbox needs it. Only an installed copy counts,
+   so a program cannot earn this by taking a browser's name. */
+static BOOLEAN IsInstalledBrowser(PCUNICODE_STRING image)
+{
+    static const PCWSTR ends[] = { L"\\Microsoft\\Edge\\Application\\msedge.exe",
+        L"\\Google\\Chrome\\Application\\chrome.exe", L"\\Mozilla Firefox\\firefox.exe" };
+    UNICODE_STRING programs = RTL_CONSTANT_STRING(L"\\Program Files\\");
+    UNICODE_STRING programs86 = RTL_CONSTANT_STRING(L"\\Program Files (x86)\\");
+    UNICODE_STRING rest, end;
+    USHORT i, slashes = 0, n = image->Length / sizeof(WCHAR);
+    ULONG j;
+
+    /* skip \Device\HarddiskVolumeN */
+    for (i = 0; i < n; i++)
+        if (image->Buffer[i] == L'\\' && ++slashes == 3) break;
+    if (i == n) return FALSE;
+    rest.Buffer = image->Buffer + i;
+    rest.Length = rest.MaximumLength = (USHORT)((n - i) * sizeof(WCHAR));
+    if (!RtlPrefixUnicodeString(&programs, &rest, TRUE) && !RtlPrefixUnicodeString(&programs86, &rest, TRUE))
+        return FALSE;
+    for (j = 0; j < RTL_NUMBER_OF(ends); j++) {
+        RtlInitUnicodeString(&end, ends[j]);
+        if (rest.Length >= end.Length) {
+            UNICODE_STRING tail;
+            tail.Buffer = rest.Buffer + (rest.Length - end.Length) / sizeof(WCHAR);
+            tail.Length = tail.MaximumLength = end.Length;
+            if (RtlEqualUnicodeString(&tail, &end, TRUE)) return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Windows itself then refuses the program's requests to higher programs, such as asking
+   Explorer to start something for it. Lowering only: nothing is ever raised. */
+void LowerIntegrity(PEPROCESS process, PCUNICODE_STRING image)
+{
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_MANDATORY_LABEL_AUTHORITY;
+    UCHAR sid[SECURITY_MAX_SID_SIZE];
+    TOKEN_MANDATORY_LABEL label;
+    PUNICODE_STRING found = NULL;
+    PACCESS_TOKEN token;
+    HANDLE handle = NULL;
+
+    if (!gLowIntegrity || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    if (!image && NT_SUCCESS(SeLocateProcessImageName(process, &found))) image = found;
+    if (!image || !IsInstalledBrowser(image)) {
+        RtlInitializeSid(sid, &authority, 1);
+        *RtlSubAuthoritySid(sid, 0) = SECURITY_MANDATORY_LOW_RID;
+        label.Label.Sid = sid;
+        label.Label.Attributes = SE_GROUP_INTEGRITY;
+        token = PsReferencePrimaryToken(process);
+        if (NT_SUCCESS(ObOpenObjectByPointer(token, OBJ_KERNEL_HANDLE, NULL, TOKEN_ADJUST_DEFAULT,
+                                             *SeTokenObjectType, KernelMode, &handle))) {
+            (void)ZwSetInformationToken(handle, TokenIntegrityLevel, &label,
+                                        sizeof(label) + RtlLengthSid(sid));
+            ZwClose(handle);
+        }
+        PsDereferencePrimaryToken(token);
+    }
+    if (found) ExFreePool(found);
+}
+
 /* What a hash rule says about this program. Reads the file only if some rule is about one
    of exactly its size. PASSIVE_LEVEL. */
 static GSW_CLASS HashClass(PFILE_OBJECT file, PUNICODE_STRING name)
@@ -238,6 +300,7 @@ decided:
     else {
         ProcSetName(pid, info->ImageFileName);
         ProcSetApp(pid, who, net);
+        if (isolate) LowerIntegrity(process, image ? &image->Name : NULL);
         if (guarded || ProcIsGuarded(from)) ProcSetGuarded(pid);
         if (allowed && image) LogDeny(allowed, pid, &image->Name); /* after the name is recorded */
     }

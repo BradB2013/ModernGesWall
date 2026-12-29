@@ -14,6 +14,14 @@ untrusted-origins off
 popups on
 net internet
 
+# extra protection: on | off
+# isolated programs also run at Windows low integrity (redirected copies then do not work)
+low-integrity off
+# isolate a running program when it opens a downloaded or untrusted document
+isolate-on-open off
+# copies of untrusted files stay untrusted
+copy-marks on
+
 # clipboard and windows of normal programs: block | allow
 # Set both to allow for programs that fail to start isolated (web browsers may).
 clipboard block

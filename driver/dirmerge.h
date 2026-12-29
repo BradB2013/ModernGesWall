@@ -250,6 +250,7 @@ static FLT_PREOP_CALLBACK_STATUS PreCleanup(PFLT_CALLBACK_DATA data, PCFLT_RELAT
     LISTING *list;
     UNREFERENCED_PARAMETER(data);
     UNREFERENCED_PARAMETER(ctx);
+    CopyForget(objs->FileObject);
     if (KeGetCurrentIrql() == PASSIVE_LEVEL &&
         NT_SUCCESS(FltGetStreamHandleContext(objs->Instance, objs->FileObject, (PFLT_CONTEXT *)&list))) {
         KeEnterCriticalRegion();

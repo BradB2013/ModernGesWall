@@ -7,6 +7,7 @@ volatile LONG gLevel = GSW_LEVEL_ALL;
 volatile LONG gTrustMicrosoft = 0;
 volatile LONG gPublishers = 0;
 volatile LONG gKeys = 1;
+volatile LONG gLowIntegrity, gIsolateOnOpen, gCopyMarks = 1;
 volatile LONG gOrigins = 0;
 volatile LONG gDiag = 0;
 
@@ -375,6 +376,9 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     InterlockedExchange(&gTrustMicrosoft, msg->TrustMicrosoft != 0);
     InterlockedExchange(&gPublishers, msg->Publishers != 0);
     InterlockedExchange(&gKeys, msg->Keys != 0);
+    InterlockedExchange(&gLowIntegrity, msg->LowIntegrity != 0);
+    InterlockedExchange(&gIsolateOnOpen, msg->IsolateOnOpen != 0);
+    InterlockedExchange(&gCopyMarks, msg->CopyMarks != 0);
     InterlockedExchange(&gOrigins, msg->Origins != 0);
     InterlockedExchange(&gDiag, 0);
     ProcRefreshNet(ids, nets, apps);
@@ -418,6 +422,7 @@ static NTSTATUS OnMessage(PVOID cookie, PVOID in, ULONG inLen, PVOID out, ULONG 
             if (NT_SUCCESS(status)) {
                 /* an administrator token cannot be contained by these rules */
                 status = ProcessIsElevated(process) ? STATUS_NOT_SUPPORTED : ProcSet(pid, TRUE);
+                if (NT_SUCCESS(status)) LowerIntegrity(process, NULL);
                 ObDereferenceObject(process);
             }
         }

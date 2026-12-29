@@ -30,6 +30,8 @@ type Policy struct {
 	Apps                         []App
 	NoAsk                        bool // do not ask to start stopped programs isolated
 	KeysAllowed                  bool // isolated programs may watch the keyboard
+	LowIntegrity, IsolateOnOpen  bool
+	NoCopyMarks                  bool // copies of untrusted files are not marked
 	Publishers                   []string
 	Hashes                       []Hash
 	Comments                     []string
@@ -120,6 +122,12 @@ func Parse(text string) *Policy {
 			}
 		case verb == "trust-microsoft":
 			p.TrustMicrosoft = arg == "on"
+		case verb == "low-integrity":
+			p.LowIntegrity = arg == "on"
+		case verb == "isolate-on-open":
+			p.IsolateOnOpen = arg == "on"
+		case verb == "copy-marks":
+			p.NoCopyMarks = arg == "off"
 		case verb == "redirect":
 			p.Redirect = arg == "on"
 		case verb == "isolate":
@@ -228,7 +236,10 @@ func (p *Policy) String() string {
 		"redirect "+word(p.Redirect, "on", "off"),
 		"trust-microsoft "+word(p.TrustMicrosoft, "on", "off"),
 		"untrusted-origins "+word(p.Origins, "on", "off"), "popups "+word(p.Quiet, "off", "on"), "ask "+word(p.NoAsk, "off", "on"),
-		"keyboard "+word(p.KeysAllowed, "allow", "block"))
+		"keyboard "+word(p.KeysAllowed, "allow", "block"),
+		"low-integrity "+word(p.LowIntegrity, "on", "off"),
+		"isolate-on-open "+word(p.IsolateOnOpen, "on", "off"),
+		"copy-marks "+word(p.NoCopyMarks, "off", "on"))
 	for _, name := range p.Publishers {
 		lines = append(lines, "trust-publisher "+name)
 	}

@@ -44,6 +44,13 @@ static void Label(PFILE_OBJECT file)
 }
 
 #include "redirect.h"
+#include "copymark.h"
+
+/* what PostCreate is asked to do for a program that is not isolated */
+#define POST_SCRIPT      1
+#define POST_DOCUMENT    2
+#define POST_COPY_SOURCE 4
+#define POST_COPY_DEST   8
 
 static GSW_CLASS ClassFor(PFLT_CALLBACK_DATA data, PFLT_FILE_NAME_INFORMATION info)
 {
@@ -300,11 +307,90 @@ static void OnUntrustedContent(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS ob
         FltReleaseFileNameInformation(info);
     }
     if (!untrusted) return;
-    if (!ProcessIsElevated(PsGetCurrentProcess()) && NT_SUCCESS(ProcSet(pid, TRUE))) return;
+    if (!ProcessIsElevated(PsGetCurrentProcess()) && NT_SUCCESS(ProcSet(pid, TRUE))) {
+        LowerIntegrity(PsGetCurrentProcess(), NULL);
+        return;
+    }
     LogDeny(GSW_DENY_PROC, pid, &objs->FileObject->FileName);
     FltCancelFileOpen(objs->Instance, objs->FileObject);
     data->IoStatus.Status = STATUS_ACCESS_DENIED;
     data->IoStatus.Information = 0;
+}
+
+/* document types worth isolating a running program over: containers such as zip and iso
+   are left out, since opening one is mostly to copy or list it */
+static BOOLEAN IsReadableDocument(PCUNICODE_STRING file)
+{
+    static const PCWSTR types[] = { L".zip", L".rar", L".7z", L".iso", L".img" };
+    ULONG i;
+    for (i = 0; i < RTL_NUMBER_OF(types); i++)
+        if (EndsWith(file, types[i])) return FALSE;
+    return IsDocument(file);
+}
+
+/* Windows parts and tools that open documents without acting on them */
+static BOOLEAN IsOpenExempt(PCUNICODE_STRING image)
+{
+    static const PCWSTR names[] = { L"\\dllhost.exe", L"\\prevhost.exe", L"\\svchost.exe", L"\\onedrive.exe",
+        L"\\searchindexer.exe", L"\\backgroundtaskhost.exe", L"\\taskhostw.exe", L"\\smartscreen.exe",
+        L"\\mpdefendercoreservice.exe", L"\\nissrv.exe", L"\\compattelrunner.exe", L"\\vmtoolsd.exe" };
+    ULONG cls = 0, app = 0, net = 0, i;
+    if (IsDocumentExempt(image)) return TRUE;
+    for (i = 0; i < RTL_NUMBER_OF(names); i++)
+        if (EndsWith(image, names[i])) return TRUE;
+    PolicyProgram(image, &cls, &app, &net);
+    return cls == GSW_CLASS_NEVER;
+}
+
+/* A running program opened an untrusted document: isolate it before it reads it. */
+static void OnUntrustedDocument(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs)
+{
+    HANDLE pid = PsGetCurrentProcessId();
+    PFLT_FILE_NAME_INFORMATION info;
+    PUNICODE_STRING image = NULL;
+    ULONG session = 0;
+    BOOLEAN untrusted;
+
+    if (ProcIsIsolated(pid) || !NT_SUCCESS(FltGetRequestorSessionId(data, &session)) || !session) return;
+    if (!NT_SUCCESS(FltGetFileNameInformation(data,
+            FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info)))
+        return;
+    untrusted = FileIsLabeled(objs->FileObject) || FileIsForeign(objs->FileObject, &info->Name);
+    if (untrusted && NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &image))) {
+        if (!IsOpenExempt(image) && !ProcessIsElevated(PsGetCurrentProcess()) && NT_SUCCESS(ProcSet(pid, TRUE))) {
+            LowerIntegrity(PsGetCurrentProcess(), image);
+            LogDeny(GSW_ISOLATED_OPEN, pid, &info->Name);
+        }
+        ExFreePool(image);
+    }
+    FltReleaseFileNameInformation(info);
+}
+
+/* What to check after a program that is not isolated has opened a file. */
+static ULONG_PTR Watch(PFLT_CALLBACK_DATA data)
+{
+    PUNICODE_STRING name = &data->Iopb->TargetFileObject->FileName;
+    ACCESS_MASK access = data->Iopb->Parameters.Create.SecurityContext->DesiredAccess;
+    ULONG options = data->Iopb->Parameters.Create.Options & 0x00ffffff;
+    ULONG disposition = data->Iopb->Parameters.Create.Options >> 24;
+    BOOLEAN reads = (access & (FILE_READ_DATA | GENERIC_READ)) != 0;
+    ULONG_PTR what = 0;
+
+    if (data->RequestorMode != UserMode || (options & (FILE_OPEN_BY_FILE_ID | FILE_DIRECTORY_FILE)) ||
+        FlagOn(data->Iopb->OperationFlags, SL_OPEN_TARGET_DIRECTORY) || !name->Length)
+        return 0;
+    if (gLevel == GSW_LEVEL_ALL && (access & READ_ACCESS_BITS) && IsActiveContent(name) && IsScriptHost())
+        what |= POST_SCRIPT;
+    if (gLevel == GSW_LEVEL_ALL && gIsolateOnOpen && reads && !(gDiag & GSW_DIAG_LABELS) && IsReadableDocument(name))
+        what |= POST_DOCUMENT;
+    /* leave alone anyone negotiating an oplock: looking at the file would break it */
+    if (gCopyMarks && !(gDiag & GSW_DIAG_LABELS) &&
+        !(options & (FILE_COMPLETE_IF_OPLOCKED | FILE_OPEN_REQUIRING_OPLOCK | FILE_RESERVE_OPFILTER))) {
+        if (reads) what |= POST_COPY_SOURCE;
+        if ((access & (FILE_WRITE_DATA | GENERIC_WRITE)) && disposition != FILE_OPEN && CopyPending(NULL))
+            what |= POST_COPY_DEST;
+    }
+    return what;
 }
 
 /* named pipes and mailslots are not files: file rules do not apply to them */
@@ -343,14 +429,10 @@ static FLT_PREOP_CALLBACK_STATUS PreCreate(PFLT_CALLBACK_DATA data, PCFLT_RELATE
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     if (IsPipe(objs)) return PrePipe(data);
     if (!FromIsolated(data)) {
-        if (gLevel == GSW_LEVEL_ALL && data->RequestorMode == UserMode &&
-            !(data->Iopb->Parameters.Create.Options & FILE_OPEN_BY_FILE_ID) &&
-            (data->Iopb->Parameters.Create.SecurityContext->DesiredAccess & READ_ACCESS_BITS) &&
-            IsActiveContent(&data->Iopb->TargetFileObject->FileName) && IsScriptHost()) {
-            *ctx = (PVOID)1;
-            return FLT_PREOP_SUCCESS_WITH_CALLBACK;
-        }
-        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+        ULONG_PTR what = Watch(data);
+        if (!what) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+        *ctx = (PVOID)what;
+        return FLT_PREOP_SUCCESS_WITH_CALLBACK;
     }
 
     access = data->Iopb->Parameters.Create.SecurityContext->DesiredAccess;
@@ -445,7 +527,23 @@ static FLT_POSTOP_CALLBACK_STATUS PostCreate(PFLT_CALLBACK_DATA data, PCFLT_RELA
         data->IoStatus.Status == STATUS_OPLOCK_BREAK_IN_PROGRESS || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return FLT_POSTOP_FINISHED_PROCESSING;
     if (ctx) {
-        OnUntrustedContent(data, objs);
+        ULONG_PTR what = (ULONG_PTR)ctx;
+        if (what & (POST_COPY_SOURCE | POST_COPY_DEST)) {
+            if (NT_SUCCESS(FltIsDirectory(objs->FileObject, objs->Instance, &isDir)) && !isDir) {
+                WCHAR ext[COPY_EXT];
+                if ((what & POST_COPY_DEST) &&
+                    (data->IoStatus.Information == FILE_CREATED || data->IoStatus.Information == FILE_OVERWRITTEN ||
+                     data->IoStatus.Information == FILE_SUPERSEDED) &&
+                    Extension(&objs->FileObject->FileName, ext) && CopyPending(ext))
+                    Label(objs->FileObject);
+                else if ((what & POST_COPY_SOURCE) && FileIsLabeled(objs->FileObject))
+                    CopyRemember(objs->FileObject);
+            }
+        }
+        if (what & POST_DOCUMENT) OnUntrustedDocument(data, objs);
+        if (what & POST_SCRIPT) OnUntrustedContent(data, objs);
+        /* a refused open gets no cleanup, so drop what was remembered about it */
+        if (!NT_SUCCESS(data->IoStatus.Status)) CopyForget(objs->FileObject);
         return FLT_POSTOP_FINISHED_PROCESSING;
     }
     if (NT_SUCCESS(FltIsDirectory(objs->FileObject, objs->Instance, &isDir)) && !isDir)

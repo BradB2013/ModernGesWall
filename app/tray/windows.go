@@ -125,6 +125,8 @@ func toAlert(e *logEntry) alert {
 		a.kind = "(Registry)"
 	case 3:
 		a.action, a.target, a.kind = "BLOCKED connection", "Network access", "(Network)"
+	case 10:
+		a.action, a.kind = "is now isolated, after opening", "(Untrusted file)"
 	case 8, 9:
 		a.action, a.redirected, a.kind = "change redirected", true, "(File)"
 		if e.Kind == 9 {

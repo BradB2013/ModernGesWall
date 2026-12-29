@@ -33,7 +33,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force out | Out-Null
           $pay = 'app\setup\payload'
-          cl /nologo /W3 /MT /Fo"out\\" /Fe"$pay\gswctl.exe" ctl\gswctl.c fltlib.lib advapi32.lib user32.lib gdi32.lib wintrust.lib crypt32.lib
+          cl /nologo /W3 /MT /Fo"out\\" /Fe"$pay\gswctl.exe" ctl\gswctl.c fltlib.lib advapi32.lib user32.lib gdi32.lib wintrust.lib crypt32.lib ole32.lib uuid.lib
           if ($LASTEXITCODE) { throw 'gswctl build failed' }
           rc /nologo /fo out\overlay.res shellext\overlay.rc
           if ($LASTEXITCODE) { throw 'overlay resources failed' }

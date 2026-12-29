@@ -30,6 +30,9 @@ typedef struct {
     unsigned int Origins; /* downloads and removable or network programs count as untrusted */
     unsigned int Publishers;     /* files verified as from a listed publisher are not isolated */
     unsigned int Keys;           /* isolated programs may not watch the keyboard */
+    unsigned int LowIntegrity;   /* isolated programs also run at Windows low integrity */
+    unsigned int IsolateOnOpen;  /* a running program is isolated when it opens an untrusted document */
+    unsigned int CopyMarks;      /* copies of untrusted files stay untrusted */
     unsigned int RootLength;         /* 0 = redirection unavailable */
     GSW_WCHAR Root[GSW_MAX_PATH];    /* store for redirected files */
     unsigned int Count;

@@ -54,6 +54,7 @@ func init() { // here, because the pages refer back to the list
 		{"Running programs", func() *dialog { return running }, showList, false},
 		{"History", func() *dialog { return history }, showHistory, false},
 		{"Settings", func() *dialog { return settings }, showSettings, false},
+		{"Rule library", func() *dialog { return library }, showLibrary, false},
 		{"Policy rules", func() *dialog { return editor }, showEditor, true},
 		{"Trust rules", func() *dialog { return trust }, showTrust, true},
 		{"Untrusted files", func() *dialog { return files }, showFiles, true},

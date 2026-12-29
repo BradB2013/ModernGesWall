@@ -35,6 +35,12 @@ Rules are not saved across reboots; run `apply` again after loading.
 - Tray: Settings screen and Untrusted files window.
 
 - Policy editor: per-application start mode, network and Allow / Read only / Deny / Redirect rules.
+- Extra protection (Settings, Advanced): low integrity for isolated programs, which closes
+  the Explorer COM escape but stops redirection; isolating a running program that opens an
+  untrusted document; keeping the untrusted mark on copies. Turn low integrity off before
+  uninstalling, so marked folders are restored.
+- Rule library: ready-made application rules to browse and import.
+- `gswctl escape-test`, run isolated, reports which ways out are open.
 - Notifications: light red for blocked, sky blue for redirected, green for allowed.
 - File redirection (off by default): changes go to private copies under
   %LOCALAPPDATA%\GswRedirect. Folder listings show isolated programs their private
@@ -108,7 +114,7 @@ without the clipboard and window locks (`ui allow` in its application entry).
 - Clipboard and window limits use job objects: they fail for processes already in another job
   (noted in history), may break programs that sandbox themselves, and reach automatically
   isolated programs up to a second late.
-- Brokered escapes: COM servers, services, Task Scheduler, WMI, named pipes, ALPC.
+- Brokered escapes: without low integrity, COM servers; also other named pipes and ALPC.
 - Documents are isolated only when a program is started with their full path on its command
   line (a double-click). A program already running, Store apps opened without a path, and
   browsers are not covered.

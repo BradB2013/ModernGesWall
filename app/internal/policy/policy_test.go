@@ -21,3 +21,24 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("round trip\n%+v\n%+v", p, q)
 	}
 }
+
+func TestLibraryAndExtraSettings(t *testing.T) {
+	p := Parse("")
+	if p.LowIntegrity || p.IsolateOnOpen || p.NoCopyMarks || len(p.Apps) != 0 {
+		t.Fatalf("wrong defaults: %+v", p)
+	}
+	p.LowIntegrity, p.IsolateOnOpen, p.NoCopyMarks = true, true, true
+	for _, preset := range Library {
+		p.Import(preset, `C:\Program Files\`+preset.Name+`.exe`)
+		p.Import(preset, `C:\Program Files\`+preset.Name+`.exe`)
+	}
+	q := Parse(p.String())
+	if !q.LowIntegrity || !q.IsolateOnOpen || !q.NoCopyMarks || len(q.Apps) != len(Library) {
+		t.Fatalf("settings or entries lost: %+v", q)
+	}
+	for i, a := range q.Apps {
+		if len(a.Rules) != len(Library[i].Rules) || a.Mode != "always" {
+			t.Fatalf("%s: %+v", a.Path, a)
+		}
+	}
+}

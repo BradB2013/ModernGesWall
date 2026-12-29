@@ -12,6 +12,7 @@
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <softpub.h>
+#include <aclapi.h>
 #include "../shared/protocol.h"
 
 static HANDLE gPort;
@@ -126,6 +127,8 @@ typedef struct {
     GSW_POLICY_MSG *msg;
     unsigned int app, apps;
     GSW_RULE *program; /* rule of the app block being read */
+    wchar_t writable[64][MAX_PATH]; /* folders isolated programs may write */
+    int writables;
 } PARSE;
 
 /* One policy line. FALSE if it is not understood. */
@@ -165,6 +168,12 @@ static BOOL PolicyLine(PARSE *s, wchar_t *line)
     } else if (!wcscmp(verb, L"keyboard")) {
         if (!wcscmp(arg, L"block")) msg->Keys = 1;
         else if (!wcscmp(arg, L"allow")) msg->Keys = 0;
+        else return FALSE;
+    } else if (!wcscmp(verb, L"low-integrity") || !wcscmp(verb, L"isolate-on-open") || !wcscmp(verb, L"copy-marks")) {
+        unsigned int *field = verb[0] == L'l' ? &msg->LowIntegrity
+                            : verb[0] == L'i' ? &msg->IsolateOnOpen : &msg->CopyMarks;
+        if (!wcscmp(arg, L"on")) *field = 1;
+        else if (!wcscmp(arg, L"off")) *field = 0;
         else return FALSE;
     } else if (!wcscmp(verb, L"untrusted-origins")) {
         if (!wcscmp(arg, L"on")) msg->Origins = 1;
@@ -224,6 +233,10 @@ static BOOL PolicyLine(PARSE *s, wchar_t *line)
     } else {
         for (i = 0; i < ARRAYSIZE(verbs) && wcscmp(verb, verbs[i].verb); i++) ;
         if (i == ARRAYSIZE(verbs) || (s->program && verbs[i].kind == GSW_KIND_PROGRAM)) return FALSE;
+        if (!wcscmp(verb, L"writable") && s->writables < (int)ARRAYSIZE(s->writable)) {
+            DWORD n = ExpandEnvironmentStrings(arg, s->writable[s->writables], MAX_PATH);
+            if (n && n <= MAX_PATH) s->writables++;
+        }
         len = KernelPath(verbs[i].kind, arg, nt, 1024);
         return AddRule(msg, verbs[i].kind, verbs[i].cls, s->app, nt, len) != NULL;
     }
@@ -269,6 +282,59 @@ static void ApplyManaged(PARSE *s)
     if (Managed(L"UntrustedOrigins", &v)) s->msg->Origins = v != 0;
 }
 
+/* Windows stops a low integrity program from writing to ordinary folders, whatever our rules
+   say, so the folders isolated programs may write have to be marked low too. We remember
+   which ones we marked, in a key isolated programs cannot change, and undo it afterwards. */
+#define LOW_KEY L"Software\\ModernGesWall\\LowFolders"
+
+static BOOL SetFolderLevel(wchar_t *folder, const wchar_t *sddl)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL sacl = NULL;
+    BOOL present = FALSE, defaulted, ok = FALSE;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, SDDL_REVISION_1, &sd, NULL) &&
+        GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted) && present)
+        ok = SetNamedSecurityInfo(folder, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                                  NULL, NULL, NULL, sacl) == ERROR_SUCCESS;
+    if (sd) LocalFree(sd);
+    return ok;
+}
+
+static void MarkFolders(PARSE *s, BOOL low)
+{
+    wchar_t profile[MAX_PATH], name[MAX_PATH], localLow[MAX_PATH];
+    HKEY key;
+    DWORD size, one = 1;
+    int i;
+    size_t n;
+    if (RegCreateKeyEx(HKEY_CURRENT_USER, LOW_KEY, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &key, NULL) != ERROR_SUCCESS)
+        return;
+    /* first undo what an earlier policy marked */
+    for (;;) {
+        size = MAX_PATH;
+        if (RegEnumValue(key, 0, name, &size, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        SetFolderLevel(name, L"S:(ML;;NW;;;ME)");
+        if (RegDeleteValue(key, name) != ERROR_SUCCESS) break;
+    }
+    if (low && GetEnvironmentVariable(L"USERPROFILE", profile, MAX_PATH) &&
+        ExpandEnvironmentStrings(L"%USERPROFILE%\\AppData\\LocalLow", localLow, MAX_PATH)) {
+        n = wcslen(profile);
+        for (i = 0; i < s->writables; i++) {
+            wchar_t *folder = s->writable[i];
+            DWORD attributes = GetFileAttributes(folder);
+            /* only folders inside the user's own profile; LocalLow is low already */
+            if (_wcsnicmp(folder, profile, n) || folder[n] != L'\\' || !_wcsicmp(folder, localLow) ||
+                attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+                continue;
+            /* recorded first, so an interruption still gets undone */
+            RegSetValueEx(key, folder, 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+            if (!SetFolderLevel(folder, L"S:(ML;CI;NW;;;LW)"))
+                fwprintf(stderr, L"warning: could not mark %ls for low integrity\n", folder);
+        }
+    }
+    RegCloseKey(key);
+}
+
 /* Lines: "<verb> <value>", "app <always|never|normal> <program>" ... "end", # comments. */
 static void Apply(const wchar_t *file)
 {
@@ -284,7 +350,17 @@ static void Apply(const wchar_t *file)
     msg->NetMode = GSW_NET_INTERNET;
     msg->Level = GSW_LEVEL_ALL;
     msg->Keys = 1;
+    msg->CopyMarks = 1;
     s.msg = msg;
+    /* system management pipes, closed whatever the file says */
+    {
+        static const wchar_t *pipes[] = { L"pipe-secret svcctl", L"pipe-secret atsvc", L"pipe-secret winreg" };
+        int i;
+        for (i = 0; i < (int)ARRAYSIZE(pipes); i++) {
+            wcscpy_s(line, ARRAYSIZE(line), pipes[i]);
+            if (!PolicyLine(&s, line)) Die(L"built-in rules", ERROR_INVALID_DATA);
+        }
+    }
 
     while (fgetws(line, 1024, f)) {
         number++;
@@ -303,6 +379,7 @@ static void Apply(const wchar_t *file)
         }
     }
     Send(msg, (DWORD)(FIELD_OFFSET(GSW_POLICY_MSG, Rules) + msg->Count * sizeof(GSW_RULE)), NULL, 0);
+    MarkFolders(&s, msg->LowIntegrity != 0);
     wprintf(L"loaded %u rules\n", msg->Count);
     free(msg);
     return;
@@ -787,7 +864,8 @@ static void Log(void)
 {
     static const wchar_t *kinds[] = { L"?", L"file", L"registry", L"network", L"process",
         L"allowed (Microsoft)", L"allowed (publisher)", L"allowed (policy)",
-        L"redirected file", L"redirected registry" };
+        L"redirected file", L"redirected registry",
+        L"isolated on open" };
     GSW_HEADER h = { GSW_CMD_GET_LOG };
     static GSW_LOG_REPLY r;
     unsigned int i, n, start;
@@ -953,12 +1031,80 @@ static void LowTest(void)
     LocalFree(sa.lpSecurityDescriptor);
 }
 
+/* Run inside an isolated Command Prompt: tries known ways of getting something done outside
+   isolation and says which are open. Nothing is left behind. */
+static void Report(const wchar_t *what, BOOL open)
+{
+    wprintf(L"  %-44ls %ls\n", what, open ? L"OPEN" : L"blocked");
+}
+
+static BOOL Succeeds(const wchar_t *commandLine)
+{
+    wchar_t cmd[1024];
+    STARTUPINFO si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    wcscpy_s(cmd, ARRAYSIZE(cmd), commandLine);
+    if (!CreateProcess(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return FALSE;
+    if (WaitForSingleObject(pi.hProcess, 30000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+    else GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+static void EscapeTest(void)
+{
+    static const CLSID shellWindows = { 0x9BA05972, 0xF6A8, 0x11CF, { 0xA4, 0x42, 0x00, 0xA0, 0xC9, 0x0A, 0x8F, 0x39 } };
+    static const wchar_t *pipes[] = { L"svcctl", L"atsvc", L"winreg" };
+    IUnknown *object = NULL;
+    SC_HANDLE manager;
+    HANDLE explorer;
+    DWORD pid = 0;
+    int i;
+
+    wprintf(L"Ways out of isolation (run this in an isolated Command Prompt):\n");
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) {
+        HRESULT hr = CoCreateInstance(&shellWindows, NULL, CLSCTX_LOCAL_SERVER, &IID_IUnknown, (void **)&object);
+        Report(L"Ask Explorer to start a program (COM)", SUCCEEDED(hr));
+        if (object) object->lpVtbl->Release(object);
+        CoUninitialize();
+    }
+    manager = OpenSCManager(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
+    Report(L"Create a service", manager != NULL);
+    if (manager) CloseServiceHandle(manager);
+    if (Succeeds(L"schtasks /create /f /tn GswEscapeTest /tr cmd.exe /sc once /st 23:59")) {
+        Report(L"Create a scheduled task", TRUE);
+        Succeeds(L"schtasks /delete /f /tn GswEscapeTest");
+    } else {
+        Report(L"Create a scheduled task", FALSE);
+    }
+    Report(L"Start a program through WMI", Succeeds(L"powershell -NoProfile -Command \"$ErrorActionPreference='Stop'; "
+        L"exit (Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+        L"-Arguments @{CommandLine='cmd /c exit'}).ReturnValue\""));
+    for (i = 0; i < (int)ARRAYSIZE(pipes); i++) {
+        wchar_t name[64], what[64];
+        HANDLE pipe;
+        _snwprintf_s(name, ARRAYSIZE(name), _TRUNCATE, L"\\\\.\\pipe\\%ls", pipes[i]);
+        _snwprintf_s(what, ARRAYSIZE(what), _TRUNCATE, L"Management pipe %ls", pipes[i]);
+        pipe = CreateFile(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        /* busy means we were let through to it */
+        Report(what, pipe != INVALID_HANDLE_VALUE || GetLastError() == ERROR_PIPE_BUSY);
+        if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+    }
+    GetWindowThreadProcessId(GetShellWindow(), &pid);
+    explorer = OpenProcess(PROCESS_VM_WRITE | PROCESS_CREATE_THREAD, FALSE, pid);
+    Report(L"Tamper with Explorer's memory", explorer != NULL);
+    if (explorer) CloseHandle(explorer);
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     HRESULT hr;
     if (argc < 2) goto usage;
     if (!wcscmp(argv[1], L"token-test") && argc == 3) { TokenTest(_wtoi(argv[2])); return 0; }
     if (!wcscmp(argv[1], L"low-test") && argc == 2) { LowTest(); return 0; }
+    if (!wcscmp(argv[1], L"escape-test") && argc == 2) { EscapeTest(); return 0; }
     if (!wcscmp(argv[1], L"signer") && argc == 3) return PrintSigner(argv[2]);
     if ((!wcscmp(argv[1], L"privacy-test") || !wcscmp(argv[1], L"key-watch"))) { KeyWatch(); return 0; }
     hr = FilterConnectCommunicationPort(GSW_PORT_NAME, 0, NULL, 0, NULL, &gPort);

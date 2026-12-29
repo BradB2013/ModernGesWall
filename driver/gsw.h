@@ -11,6 +11,7 @@
 /* not denials: a change went to a private copy instead */
 #define GSW_REDIRECT_FILE   8
 #define GSW_REDIRECT_REG    9
+#define GSW_ISOLATED_OPEN   10 /* a running program was isolated for opening a document */
 /* not denials: a program was let through because it is trusted */
 #define GSW_ALLOW_MICROSOFT 5
 #define GSW_ALLOW_PUBLISHER 6
@@ -55,6 +56,9 @@ NTSTATUS FilesRegister(PDRIVER_OBJECT driver);
 #define GSW_LABEL_BY_USER   3 /* marked untrusted by hand */
 #define GSW_LABEL_PUBLISHER 4 /* since verified as signed by a publisher the policy trusts */
 extern volatile LONG gTrustMicrosoft, gPublishers, gOrigins, gKeys, gDiag;
+extern volatile LONG gLowIntegrity, gIsolateOnOpen, gCopyMarks;
+/* puts an isolated program at low integrity, if that is switched on; image may be NULL */
+void LowerIntegrity(PEPROCESS process, PCUNICODE_STRING image);
 /* TRUE if this label marks a download whose signature currently counts as trust */
 BOOLEAN LabelVerified(UCHAR label);
 /* TRUE if the file came from the internet, removable media or the network */
