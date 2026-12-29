@@ -37,8 +37,8 @@ Rules are not saved across reboots; run `apply` again after loading.
 - Policy editor: per-application start mode, network and Allow / Read only / Deny / Redirect rules.
 - Extra protection (Settings, Advanced): low integrity for isolated programs, which closes
   the Explorer COM escape but stops redirection; isolating a running program that opens an
-  untrusted document; keeping the untrusted mark on copies. Turn low integrity off before
-  uninstalling, so marked folders are restored.
+  untrusted document; keeping the untrusted mark on copies. Uninstalling restores the folders
+  it marked.
 - Rule library: ready-made application rules to browse and import.
 - `gswctl escape-test`, run isolated, reports which ways out are open.
 - Notifications: light red for blocked, sky blue for redirected, green for allowed.

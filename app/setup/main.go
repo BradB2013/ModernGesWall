@@ -179,6 +179,11 @@ func uninstall() {
 	}
 	_ = run("fltmc.exe", "unload", "gsw")
 	_ = run("sc.exe", "delete", "gsw")
+	// low integrity marks folders; put them back while gswctl is still there
+	restored := ""
+	if err := run(filepath.Join(installDir(), "gswctl.exe"), "restore-folders"); err != nil {
+		restored = "\n\nFolders marked for low integrity could not be restored: " + err.Error()
+	}
 	_ = run("schtasks.exe", "/delete", "/tn", "GSW Tray", "/f")
 	_ = run("taskkill.exe", "/f", "/im", "gsw-tray.exe")
 	_ = os.Remove(win.System32(`drivers\gsw.sys`))
@@ -186,7 +191,7 @@ func uninstall() {
 	_ = os.Remove(filepath.Join(defs, "gsw.admx"))
 	_ = os.Remove(filepath.Join(defs, `en-US\gsw.adml`))
 	win.Box("Removed. Restart the VM. You can delete "+installDir()+
-		" afterwards.\nTo turn test signing off: bcdedit /set testsigning off", win.IconInf)
+		" afterwards.\nTo turn test signing off: bcdedit /set testsigning off"+restored, win.IconInf)
 }
 
 func main() {

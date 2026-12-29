@@ -300,6 +300,7 @@ static BOOL SetFolderLevel(wchar_t *folder, const wchar_t *sddl)
     return ok;
 }
 
+/* s is only read when low is TRUE */
 static void MarkFolders(PARSE *s, BOOL low)
 {
     wchar_t profile[MAX_PATH], name[MAX_PATH], localLow[MAX_PATH];
@@ -313,7 +314,10 @@ static void MarkFolders(PARSE *s, BOOL low)
     for (;;) {
         size = MAX_PATH;
         if (RegEnumValue(key, 0, name, &size, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
-        SetFolderLevel(name, L"S:(ML;;NW;;;ME)");
+        /* the uninstaller runs this with administrator rights: stay inside the profile */
+        if (GetEnvironmentVariable(L"USERPROFILE", profile, MAX_PATH) &&
+            !_wcsnicmp(name, profile, wcslen(profile)) && name[wcslen(profile)] == L'\\' && !wcsstr(name, L"\\.."))
+            SetFolderLevel(name, L"S:(ML;;NW;;;ME)");
         if (RegDeleteValue(key, name) != ERROR_SUCCESS) break;
     }
     if (low && GetEnvironmentVariable(L"USERPROFILE", profile, MAX_PATH) &&
@@ -1105,6 +1109,7 @@ int wmain(int argc, wchar_t **argv)
     if (!wcscmp(argv[1], L"token-test") && argc == 3) { TokenTest(_wtoi(argv[2])); return 0; }
     if (!wcscmp(argv[1], L"low-test") && argc == 2) { LowTest(); return 0; }
     if (!wcscmp(argv[1], L"escape-test") && argc == 2) { EscapeTest(); return 0; }
+    if (!wcscmp(argv[1], L"restore-folders") && argc == 2) { MarkFolders(NULL, FALSE); return 0; }
     if (!wcscmp(argv[1], L"signer") && argc == 3) return PrintSigner(argv[2]);
     if ((!wcscmp(argv[1], L"privacy-test") || !wcscmp(argv[1], L"key-watch"))) { KeyWatch(); return 0; }
     hr = FilterConnectCommunicationPort(GSW_PORT_NAME, 0, NULL, 0, NULL, &gPort);
