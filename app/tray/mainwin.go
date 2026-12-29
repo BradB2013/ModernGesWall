@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	grouping "gsw/internal/history"
 	"gsw/internal/win"
 )
 
@@ -299,6 +300,11 @@ func showHome() {
 
 // ---- history ----
 
+var (
+	networkButton uintptr
+	networkOnly   bool
+)
+
 func historyPath() string { return filepath.Join(dir, "history.log") }
 
 func refreshHistory() {
@@ -308,10 +314,12 @@ func refreshHistory() {
 		data = data[len(data)-1<<18:]
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	for i := len(lines) - 1; i >= 0 && i >= len(lines)-500; i-- { // newest first
-		if s := clean(lines[i]); s != "" {
-			listAdd(historyBox, s)
-		}
+	only := ""
+	if networkOnly {
+		only = "(Network)"
+	}
+	for _, s := range grouping.Group(lines, only, 500) {
+		listAdd(historyBox, clean(s))
 	}
 	sendMessage.Call(historyBox, 0x194, 2400, 0)
 }
@@ -325,6 +333,14 @@ func showHistory() {
 				refreshHistory()
 			case 2:
 				start(win.System32("notepad.exe"), historyPath())
+			case 5:
+				networkOnly = !networkOnly
+				label := "Network only"
+				if networkOnly {
+					label = "Show everything"
+				}
+				setText(networkButton, label)
+				refreshHistory()
 			case 3:
 				var buf [2048]uint16
 				if i := listSelected(historyBox); i >= 0 {
@@ -345,6 +361,8 @@ func showHistory() {
 		d.add("BUTTON", "Open in Notepad", 0, 136, 500, 150, 30, 2)
 		d.add("BUTTON", "Allow this...", 0, 296, 500, 130, 30, 3)
 		d.add("BUTTON", "Clear history", 0, 654, 500, 130, 30, 4)
+		networkButton = d.add("BUTTON", "Network only", 0, 436, 500, 150, 30, 5)
+		networkOnly = false
 		history = d
 	}
 	refreshHistory()

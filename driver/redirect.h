@@ -100,6 +100,42 @@ static NTSTATUS OpenAs(PCFLT_RELATED_OBJECTS objs, PUNICODE_STRING path, ACCESS_
     return status;
 }
 
+/* For a program we put at low integrity: would its account be allowed this, leaving the
+   integrity level aside? The file's own permissions are checked against the program's
+   token, with a low label in place of the file's, so that only the permissions decide. */
+static BOOLEAN AccountMay(PCFLT_RELATED_OBJECTS objs, PFILE_OBJECT file, ACCESS_MASK want)
+{
+    /* an ACL holding one "low, no write up" label */
+    static const UCHAR low[] = { 2,0, 28,0, 1,0, 0,0,  0x11,0, 20,0,  1,0,0,0,
+                                 1,1, 0,0,0,0,0,16,  0x00,0x10,0,0 };
+    const SECURITY_INFORMATION what = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                                      DACL_SECURITY_INFORMATION;
+    SECURITY_SUBJECT_CONTEXT subject;
+    PISECURITY_DESCRIPTOR_RELATIVE sd;
+    ULONG needed = 0, got = 0, at;
+    ACCESS_MASK granted = 0;
+    NTSTATUS status;
+    BOOLEAN ok = FALSE;
+
+    status = FltQuerySecurityObject(objs->Instance, file, what, NULL, 0, &needed);
+    if (status != STATUS_BUFFER_TOO_SMALL || !needed || needed > 0x20000) return FALSE;
+    at = (needed + 3) & ~3UL;
+    sd = ExAllocatePool2(POOL_FLAG_PAGED, at + sizeof(low), GSW_TAG);
+    if (!sd) return FALSE;
+    if (NT_SUCCESS(FltQuerySecurityObject(objs->Instance, file, what, sd, needed, &got)) &&
+        (sd->Control & SE_SELF_RELATIVE)) {
+        RtlCopyMemory((PUCHAR)sd + at, low, sizeof(low));
+        sd->Sacl = at;
+        sd->Control |= SE_SACL_PRESENT;
+        SeCaptureSubjectContext(&subject);
+        ok = SeAccessCheck(sd, &subject, FALSE, want, 0, NULL, IoGetFileObjectGenericMapping(), UserMode,
+                           &granted, &status);
+        SeReleaseSubjectContext(&subject);
+    }
+    ExFreePoolWithTag(sd, GSW_TAG);
+    return ok;
+}
+
 /* Create each folder of the store path that leads to 'path'. */
 static NTSTATUS MakeParents(PCFLT_RELATED_OBJECTS objs, PUNICODE_STRING path, USHORT rootBytes)
 {
@@ -214,7 +250,7 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
     UNICODE_STRING root, shadow = { 0 }, name, relative, parent, folder;
     WCHAR rootBuf[GSW_MAX_PATH];
     OPENED opened = { 0 };
-    BOOLEAN handled = FALSE, mayCreate, mayModify;
+    BOOLEAN handled = FALSE, mayCreate, mayModify, lowered;
     GSW_CLASS cls;
     NTSTATUS status;
     ULONG len;
@@ -275,9 +311,14 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
     if (!wantsWrite) goto done;
 
     /* succeeds only if the user could have changed the original anyway */
-    status = OpenAs(objs, &name, mayModify ? FILE_READ_DATA | FILE_WRITE_DATA : FILE_READ_DATA,
+    /* at low integrity Windows refuses the write itself, so read and then ask about the account */
+    lowered = AtLoweredLevel();
+    status = OpenAs(objs, &name, lowered ? FILE_READ_DATA | READ_CONTROL
+                               : mayModify ? FILE_READ_DATA | FILE_WRITE_DATA : FILE_READ_DATA,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
                     FILE_NON_DIRECTORY_FILE, &opened, NULL);
+    if (NT_SUCCESS(status) && lowered && mayModify && !AccountMay(objs, opened.Object, FILE_WRITE_DATA))
+        goto done;
     if (NT_SUCCESS(status)) {
         if (disposition == FILE_CREATE) {
             handled = Complete(data, STATUS_OBJECT_NAME_COLLISION, 0, result);
@@ -294,9 +335,14 @@ static BOOLEAN Redirect(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs, ACC
         if (n < 2) goto done;
         parent = name;
         parent.Length = (n - 1) * sizeof(WCHAR);
-        if (!NT_SUCCESS(OpenAs(objs, &parent, FILE_ADD_FILE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        if (!NT_SUCCESS(OpenAs(objs, &parent, lowered ? FILE_LIST_DIRECTORY | READ_CONTROL : FILE_ADD_FILE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                FILE_OPEN, FILE_DIRECTORY_FILE, &dir, NULL)))
             goto done;
+        if (lowered && !AccountMay(objs, dir.Object, FILE_ADD_FILE)) {
+            CloseOpened(&dir);
+            goto done;
+        }
         CloseOpened(&dir);
         if (!NT_SUCCESS(MakeParents(objs, &shadow, root.Length))) goto done;
         mayModify = TRUE; /* a new file: report it */

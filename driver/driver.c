@@ -8,10 +8,11 @@ volatile LONG gTrustMicrosoft = 0;
 volatile LONG gPublishers = 0;
 volatile LONG gKeys = 1;
 volatile LONG gLowIntegrity, gIsolateOnOpen, gCopyMarks = 1;
+volatile LONG gLibraries;
 volatile LONG gOrigins = 0;
 volatile LONG gDiag = 0;
 
-typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; ULONG App; ULONG Net; BOOLEAN Spawned; BOOLEAN Guarded; } PROC;
+typedef struct { LIST_ENTRY Link; HANDLE Pid; BOOLEAN Isolated; WCHAR Name[GSW_MAX_IMAGE]; ULONG App; ULONG Net; BOOLEAN Spawned; BOOLEAN Guarded; BOOLEAN Lowered; } PROC;
 #define BUCKETS 256
 static LIST_ENTRY gProcs[BUCKETS];
 static KSPIN_LOCK gProcLock;
@@ -89,13 +90,32 @@ NTSTATUS ProcSet(HANDLE pid, BOOLEAN isolated)
         fresh->Isolated = isolated;
         fresh->Name[0] = 0;
         fresh->App = fresh->Net = 0;
-        fresh->Spawned = fresh->Guarded = FALSE;
+        fresh->Spawned = fresh->Guarded = fresh->Lowered = FALSE;
         InsertHeadList(&gProcs[Bucket(pid)], &fresh->Link);
         fresh = NULL;
     }
     KeReleaseSpinLock(&gProcLock, irql);
     if (fresh) ExFreePoolWithTag(fresh, GSW_TAG);
     return STATUS_SUCCESS;
+}
+
+BOOLEAN ProcIsLowered(HANDLE pid)
+{
+    KIRQL irql; PROC *p; BOOLEAN r;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    r = p && p->Lowered;
+    KeReleaseSpinLock(&gProcLock, irql);
+    return r;
+}
+
+void ProcSetLowered(HANDLE pid)
+{
+    KIRQL irql; PROC *p;
+    KeAcquireSpinLock(&gProcLock, &irql);
+    p = Find(pid);
+    if (p) p->Lowered = TRUE;
+    KeReleaseSpinLock(&gProcLock, irql);
 }
 
 /* remember the file name so a denial can say which program it was, even after it exits */
@@ -320,7 +340,7 @@ void LogDeny(unsigned int kind, HANDLE pid, PCUNICODE_STRING path)
     }
     KeAcquireSpinLock(&gLogLock, &irql);
     /* programs retry the same registry keys constantly: do not let that bury everything else */
-    if (kind == GSW_DENY_REG || kind == GSW_REDIRECT_REG || kind == GSW_REDIRECT_FILE) {
+    if (kind == GSW_DENY_NET || kind == GSW_DENY_REG || kind == GSW_REDIRECT_REG || kind == GSW_REDIRECT_FILE) {
         unsigned int i, n = gLog->Total < GSW_LOG_ENTRIES ? gLog->Total : GSW_LOG_ENTRIES;
         for (i = 1; i <= n && i <= 4; i++) /* the last few only */
             if (RtlCompareMemory(&gLog->Entries[(gLog->Total - i) % GSW_LOG_ENTRIES], &e, sizeof(e)) == sizeof(e)) {
@@ -379,6 +399,7 @@ static NTSTATUS SetPolicy(const GSW_POLICY_MSG *msg, ULONG size)
     InterlockedExchange(&gLowIntegrity, msg->LowIntegrity != 0);
     InterlockedExchange(&gIsolateOnOpen, msg->IsolateOnOpen != 0);
     InterlockedExchange(&gCopyMarks, msg->CopyMarks != 0);
+    InterlockedExchange(&gLibraries, msg->LibraryGuard != 0);
     InterlockedExchange(&gOrigins, msg->Origins != 0);
     InterlockedExchange(&gDiag, 0);
     ProcRefreshNet(ids, nets, apps);

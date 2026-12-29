@@ -169,9 +169,10 @@ static BOOL PolicyLine(PARSE *s, wchar_t *line)
         if (!wcscmp(arg, L"block")) msg->Keys = 1;
         else if (!wcscmp(arg, L"allow")) msg->Keys = 0;
         else return FALSE;
-    } else if (!wcscmp(verb, L"low-integrity") || !wcscmp(verb, L"isolate-on-open") || !wcscmp(verb, L"copy-marks")) {
+    } else if (!wcscmp(verb, L"low-integrity") || !wcscmp(verb, L"isolate-on-open") || !wcscmp(verb, L"copy-marks") ||
+               !wcscmp(verb, L"block-untrusted-libraries")) {
         unsigned int *field = verb[0] == L'l' ? &msg->LowIntegrity
-                            : verb[0] == L'i' ? &msg->IsolateOnOpen : &msg->CopyMarks;
+                            : verb[0] == L'i' ? &msg->IsolateOnOpen : verb[0] == L'b' ? &msg->LibraryGuard : &msg->CopyMarks;
         if (!wcscmp(arg, L"on")) *field = 1;
         else if (!wcscmp(arg, L"off")) *field = 0;
         else return FALSE;
@@ -384,6 +385,9 @@ static void Apply(const wchar_t *file)
     }
     Send(msg, (DWORD)(FIELD_OFFSET(GSW_POLICY_MSG, Rules) + msg->Count * sizeof(GSW_RULE)), NULL, 0);
     MarkFolders(&s, msg->LowIntegrity != 0);
+    /* private copies must be writable by the programs they belong to */
+    if (msg->RootLength)
+        SetFolderLevel(store, msg->LowIntegrity ? L"S:(ML;OICI;NW;;;LW)" : L"S:(ML;OICI;NW;;;ME)");
     wprintf(L"loaded %u rules\n", msg->Count);
     free(msg);
     return;
@@ -869,7 +873,7 @@ static void Log(void)
     static const wchar_t *kinds[] = { L"?", L"file", L"registry", L"network", L"process",
         L"allowed (Microsoft)", L"allowed (publisher)", L"allowed (policy)",
         L"redirected file", L"redirected registry",
-        L"isolated on open" };
+        L"isolated on open", L"library" };
     GSW_HEADER h = { GSW_CMD_GET_LOG };
     static GSW_LOG_REPLY r;
     unsigned int i, n, start;

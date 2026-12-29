@@ -12,6 +12,7 @@
 #define GSW_REDIRECT_FILE   8
 #define GSW_REDIRECT_REG    9
 #define GSW_ISOLATED_OPEN   10 /* a running program was isolated for opening a document */
+#define GSW_DENY_LIBRARY    11 /* a trusted program tried to load an untrusted library */
 /* not denials: a program was let through because it is trusted */
 #define GSW_ALLOW_MICROSOFT 5
 #define GSW_ALLOW_PUBLISHER 6
@@ -56,7 +57,11 @@ NTSTATUS FilesRegister(PDRIVER_OBJECT driver);
 #define GSW_LABEL_BY_USER   3 /* marked untrusted by hand */
 #define GSW_LABEL_PUBLISHER 4 /* since verified as signed by a publisher the policy trusts */
 extern volatile LONG gTrustMicrosoft, gPublishers, gOrigins, gKeys, gDiag;
-extern volatile LONG gLowIntegrity, gIsolateOnOpen, gCopyMarks;
+extern volatile LONG gLowIntegrity, gIsolateOnOpen, gCopyMarks, gLibraries;
+/* processes we put at low integrity, and their children */
+void ProcSetLowered(HANDLE pid);
+BOOLEAN ProcIsLowered(HANDLE pid);
+BOOLEAN AtLoweredLevel(void); /* the current process is one, and still at exactly that level */
 /* puts an isolated program at low integrity, if that is switched on; image may be NULL */
 void LowerIntegrity(PEPROCESS process, PCUNICODE_STRING image);
 /* TRUE if this label marks a download whose signature currently counts as trust */

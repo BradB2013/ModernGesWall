@@ -191,10 +191,16 @@ func poll() {
 	var fresh []alert
 	for i := r.Total - n; i != r.Total; i++ {
 		e := &r.Entries[i%logEntries]
-		// repeated starts and redirects are announced once a minute
-		if a := toAlert(e); !(a.allowed || a.redirected) || time.Since(announced[a.target]) > time.Minute {
-			if a.allowed || a.redirected {
-				announced[a.target] = time.Now()
+		// repeated starts, redirects and connections are announced once a minute
+		a := toAlert(e)
+		repeats := a.allowed || a.redirected || a.network
+		key := a.target
+		if a.network {
+			key = a.program + " " + a.target
+		}
+		if !repeats || time.Since(announced[key]) > time.Minute {
+			if repeats {
+				announced[key] = time.Now()
 			}
 			fresh = append(fresh, a)
 		}

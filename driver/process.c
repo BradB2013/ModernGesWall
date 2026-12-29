@@ -139,6 +139,34 @@ static BOOLEAN IsInstalledBrowser(PCUNICODE_STRING image)
     return FALSE;
 }
 
+/* the integrity level of an open token; 0 if it cannot be read */
+static ULONG TokenLevel(HANDLE token)
+{
+    UCHAR label[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    ULONG length = 0;
+    PSID sid;
+    if (!NT_SUCCESS(ZwQueryInformationToken(token, TokenIntegrityLevel, label, sizeof(label), &length)))
+        return 0;
+    sid = ((TOKEN_MANDATORY_LABEL *)label)->Label.Sid;
+    return *RtlSubAuthoritySid(sid, *RtlSubAuthorityCountSid(sid) - 1);
+}
+
+BOOLEAN AtLoweredLevel(void)
+{
+    PACCESS_TOKEN token;
+    HANDLE handle = NULL;
+    BOOLEAN low = FALSE;
+    if (!ProcIsLowered(PsGetCurrentProcessId())) return FALSE;
+    token = PsReferencePrimaryToken(PsGetCurrentProcess());
+    if (NT_SUCCESS(ObOpenObjectByPointer(token, OBJ_KERNEL_HANDLE, NULL, TOKEN_QUERY,
+                                         *SeTokenObjectType, KernelMode, &handle))) {
+        low = TokenLevel(handle) == SECURITY_MANDATORY_LOW_RID;
+        ZwClose(handle);
+    }
+    PsDereferencePrimaryToken(token);
+    return low;
+}
+
 /* Windows itself then refuses the program's requests to higher programs, such as asking
    Explorer to start something for it. Lowering only: nothing is ever raised. */
 void LowerIntegrity(PEPROCESS process, PCUNICODE_STRING image)
@@ -158,10 +186,13 @@ void LowerIntegrity(PEPROCESS process, PCUNICODE_STRING image)
         label.Label.Sid = sid;
         label.Label.Attributes = SE_GROUP_INTEGRITY;
         token = PsReferencePrimaryToken(process);
-        if (NT_SUCCESS(ObOpenObjectByPointer(token, OBJ_KERNEL_HANDLE, NULL, TOKEN_ADJUST_DEFAULT,
+        if (NT_SUCCESS(ObOpenObjectByPointer(token, OBJ_KERNEL_HANDLE, NULL, TOKEN_ADJUST_DEFAULT | TOKEN_QUERY,
                                              *SeTokenObjectType, KernelMode, &handle))) {
-            (void)ZwSetInformationToken(handle, TokenIntegrityLevel, &label,
-                                        sizeof(label) + RtlLengthSid(sid));
+            /* one already this low or lower is left alone, and not counted as ours */
+            if (TokenLevel(handle) > SECURITY_MANDATORY_LOW_RID &&
+                NT_SUCCESS(ZwSetInformationToken(handle, TokenIntegrityLevel, &label,
+                                                 sizeof(label) + RtlLengthSid(sid))))
+                ProcSetLowered(PsGetProcessId(process));
             ZwClose(handle);
         }
         PsDereferencePrimaryToken(token);
@@ -304,6 +335,7 @@ decided:
     else {
         ProcSetName(pid, info->ImageFileName);
         ProcSetApp(pid, who, net);
+        if (ProcIsLowered(from)) ProcSetLowered(pid); /* a child inherits the low token */
         if (isolate) LowerIntegrity(process, image ? &image->Name : NULL);
         if (guarded || ProcIsGuarded(from)) ProcSetGuarded(pid);
         if (allowed && image) LogDeny(allowed, pid, &image->Name); /* after the name is recorded */

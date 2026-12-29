@@ -55,6 +55,7 @@ type alert struct {
 	program, action, target, kind string
 	allowed                       bool // let through, not blocked
 	redirected                    bool // changed in a private copy, not blocked
+	network                       bool // a refused connection
 }
 
 const (
@@ -68,6 +69,9 @@ var (
 	redirectPopup            uintptr
 	redirectAlerts           []alert
 	redirectHead, redirectBg uintptr
+	networkPopup             uintptr
+	networkAlerts            []alert
+	networkHead, networkBody uintptr
 	blockedHead, blockedBody uintptr
 	listBox                  uintptr
 	running                  *dialog
@@ -124,7 +128,12 @@ func toAlert(e *logEntry) alert {
 	case 2:
 		a.kind = "(Registry)"
 	case 3:
-		a.action, a.target, a.kind = "BLOCKED connection", "Network access", "(Network)"
+		a.action, a.network, a.kind = "BLOCKED connection", true, "(Network)"
+		if a.target == "" {
+			a.target = "Network access"
+		}
+	case 11:
+		a.action, a.kind = "was stopped from loading", "(Untrusted library)"
 	case 10:
 		a.action, a.kind = "is now isolated, after opening", "(Untrusted file)"
 	case 8, 9:
@@ -144,14 +153,16 @@ func toAlert(e *logEntry) alert {
 	return a
 }
 
-// Three popups share the corner: blocked actions, above them what was redirected,
-// and above that what was allowed.
+// Four popups share the corner: from the bottom, blocked actions, redirected changes,
+// blocked connections and what was allowed.
 func showAlerts(fresh []alert) {
-	var blocked, redirected, allowed []alert
+	var blocked, redirected, network, allowed []alert
 	for _, a := range fresh {
 		switch {
 		case a.allowed:
 			allowed = append(allowed, a)
+		case a.network:
+			network = append(network, a)
 		case a.redirected:
 			redirected = append(redirected, a)
 		default:
@@ -167,11 +178,12 @@ func showAlerts(fresh []alert) {
 	alerts = latest(append(alerts, blocked...))
 	redirectAlerts = latest(append(redirectAlerts, redirected...))
 	allowedAlerts = latest(append(allowedAlerts, allowed...))
+	networkAlerts = latest(append(networkAlerts, network...))
 	restack()
 	for _, p := range []struct {
 		wnd  uintptr
 		list []alert
-	}{{popup, blocked}, {redirectPopup, redirected}, {allowedPopup, allowed}} {
+	}{{popup, blocked}, {redirectPopup, redirected}, {networkPopup, network}, {allowedPopup, allowed}} {
 		if len(p.list) > 0 {
 			invalidate.Call(p.wnd, 0, 1)
 			setTimer.Call(p.wnd, 2, popupMillis, 0)
@@ -187,7 +199,7 @@ func restack() {
 	for _, p := range []struct {
 		wnd  uintptr
 		rows int
-	}{{popup, len(alerts)}, {redirectPopup, len(redirectAlerts)}, {allowedPopup, len(allowedAlerts)}} {
+	}{{popup, len(alerts)}, {redirectPopup, len(redirectAlerts)}, {networkPopup, len(networkAlerts)}, {allowedPopup, len(allowedAlerts)}} {
 		if p.rows == 0 {
 			continue
 		}
@@ -207,6 +219,8 @@ func hidePopup(wnd uintptr) {
 		allowedAlerts = nil
 	case redirectPopup:
 		redirectAlerts = nil
+	case networkPopup:
+		networkAlerts = nil
 	default:
 		alerts = nil
 	}
@@ -243,6 +257,9 @@ func paint(wnd uintptr) {
 	case redirectPopup:
 		list, body, header, title = redirectAlerts, redirectBg, redirectHead, "Redirected to private copies"
 		ink = 0x8B3A1F // blue
+	case networkPopup:
+		list, body, header, title = networkAlerts, networkBody, networkHead, "Network activity blocked"
+		ink = 0x3D2F25 // slate
 	}
 	fillRect.Call(dc, uintptr(unsafe.Pointer(&all)), body)
 	head := rect{0, 0, all.Right, headerHeight}
@@ -431,6 +448,10 @@ func createWindows() {
 	redirectHead, _, _ = solidBrush.Call(0xFACE87) // sky blue
 	redirectBg, _, _ = solidBrush.Call(0xFFF4DF)   // pale sky blue
 	redirectPopup, _, _ = createWindow.Call(0x8|0x80|0x08000000, uintptr(unsafe.Pointer(win.U("GswPopup"))), 0,
+		0x80000000|0x00800000, 0, 0, popupWidth, 100, 0, 0, 0, 0)
+	networkHead, _, _ = solidBrush.Call(0xC4BBB3) // cloudy gray
+	networkBody, _, _ = solidBrush.Call(0xEFEBE8) // pale gray
+	networkPopup, _, _ = createWindow.Call(0x8|0x80|0x08000000, uintptr(unsafe.Pointer(win.U("GswPopup"))), 0,
 		0x80000000|0x00800000, 0, 0, popupWidth, 100, 0, 0, 0, 0)
 	allowedHead, _, _ = solidBrush.Call(0x8FD99A) // green, as 0xBBGGRR
 	allowedBody, _, _ = solidBrush.Call(0xDDF6DF) // pale green

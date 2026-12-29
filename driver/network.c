@@ -31,6 +31,63 @@ static BOOLEAN Private6(const UINT8 *a)
     return FALSE;
 }
 
+/* Text is built by hand: the library routines may not be called at this IRQL. */
+static void Add(UNICODE_STRING *out, WCHAR c)
+{
+    if (out->Length + sizeof(WCHAR) <= out->MaximumLength) {
+        out->Buffer[out->Length / sizeof(WCHAR)] = c;
+        out->Length += sizeof(WCHAR);
+    }
+}
+
+static void AddNumber(UNICODE_STRING *out, ULONG value, ULONG base)
+{
+    WCHAR digits[12];
+    int n = 0;
+    do { digits[n++] = L"0123456789abcdef"[value % base]; value /= base; } while (value);
+    while (n) Add(out, digits[--n]);
+}
+
+/* "192.168.1.1:80 (TCP)" or "[fd00:0:0:0:0:0:0:1]:443 (UDP)" */
+static void LogConnection(HANDLE pid, const FWPS_INCOMING_VALUES0 *values)
+{
+    WCHAR text[96];
+    UNICODE_STRING out;
+    BOOLEAN v4 = values->layerId == FWPS_LAYER_ALE_AUTH_CONNECT_V4;
+    UINT8 protocol = values->incomingValue[v4 ? FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_PROTOCOL
+                                             : FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_PROTOCOL].value.uint8;
+    UINT16 port = values->incomingValue[v4 ? FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_PORT
+                                           : FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_PORT].value.uint16;
+    ULONG i;
+    out.Buffer = text;
+    out.Length = 0;
+    out.MaximumLength = sizeof(text);
+    if (v4) {
+        UINT32 a = values->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_ADDRESS].value.uint32;
+        for (i = 0; i < 4; i++) {
+            if (i) Add(&out, L'.');
+            AddNumber(&out, (a >> (24 - 8 * i)) & 0xff, 10);
+        }
+    } else {
+        const UINT8 *a = values->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_ADDRESS].value.byteArray16->byteArray16;
+        Add(&out, L'[');
+        for (i = 0; i < 8; i++) {
+            if (i) Add(&out, L':');
+            AddNumber(&out, ((ULONG)a[2 * i] << 8) | a[2 * i + 1], 16);
+        }
+        Add(&out, L']');
+    }
+    Add(&out, L':');
+    AddNumber(&out, port, 10);
+    Add(&out, L' ');
+    Add(&out, L'(');
+    if (protocol == 6) { Add(&out, L'T'); Add(&out, L'C'); Add(&out, L'P'); }
+    else if (protocol == 17) { Add(&out, L'U'); Add(&out, L'D'); Add(&out, L'P'); }
+    else AddNumber(&out, protocol, 10);
+    Add(&out, L')');
+    LogDeny(GSW_DENY_NET, pid, &out);
+}
+
 static void NTAPI Classify(const FWPS_INCOMING_VALUES0 *values, const FWPS_INCOMING_METADATA_VALUES0 *meta,
     void *layerData, const void *context, const FWPS_FILTER1 *filter, UINT64 flow, FWPS_CLASSIFY_OUT0 *out)
 {
@@ -68,7 +125,7 @@ static void NTAPI Classify(const FWPS_INCOMING_VALUES0 *values, const FWPS_INCOM
     if (block) {
         out->actionType = FWP_ACTION_BLOCK;
         out->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-        LogDeny(GSW_DENY_NET, pid, NULL);
+        LogConnection(pid, values);
     }
 }
 

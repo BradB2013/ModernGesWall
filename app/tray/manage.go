@@ -211,7 +211,7 @@ var (
 	settings                                                 *dialog
 	levelButtons, netButtons                                 []uintptr
 	clipBox, winBox, redirectBox, msBox, originBox, popupBox uintptr
-	lowBox, openBox, copyBox                                 uintptr
+	lowBox, openBox, copyBox, libBox                         uintptr
 	askBox, keyBox, managedNote                              uintptr
 	advancedControls                                         []uintptr
 	levelValues                                              = []string{"manual", "listed", "all"}
@@ -240,6 +240,7 @@ func settingsClick(id uintptr) {
 		keep(&p.TrustMicrosoft, msBox, m.TrustMicrosoft, false)
 		keep(&p.Origins, originBox, m.Origins, false)
 		p.LowIntegrity, p.IsolateOnOpen, p.NoCopyMarks = checked(lowBox), checked(openBox), !checked(copyBox)
+		p.BlockLibraries = checked(libBox)
 		keep(&p.Quiet, popupBox, m.Popups, true)
 		keep(&p.KeysAllowed, keyBox, m.Keys, true)
 		p.NoAsk = !checked(askBox)
@@ -248,7 +249,7 @@ func settingsClick(id uintptr) {
 			if p.LowIntegrity {
 				note += " Low integrity applies to programs started from now on."
 				if p.Redirect {
-					note += " While it is on, changes are blocked instead of redirected."
+					note += " While it is on, registry changes are blocked instead of redirected."
 				}
 			}
 			win.Box(note, win.IconInf)
@@ -297,10 +298,11 @@ func showSettings() {
 		msBox = advanced(d.add("BUTTON", "Trust Microsoft-signed downloads (script tools and browsers stay isolated)", 3, 16, 334, 600, 22, 33))
 		originBox = advanced(d.add("BUTTON", "Treat internet downloads and USB or network programs as untrusted", 3, 16, 360, 600, 22, 34))
 		keyBox = advanced(d.add("BUTTON", "Stop isolated programs from watching the keyboard", 3, 16, 386, 600, 22, 37))
-		advanced(d.add("STATIC", "Extra protection", 0, 500, 8, 290, 20, 0))
-		lowBox = advanced(d.add("BUTTON", "Run isolated at low integrity", 3|0x20000, 500, 30, 290, 22, 38))
-		openBox = advanced(d.add("BUTTON", "Isolate apps that open downloads", 3, 500, 54, 290, 22, 39))
-		copyBox = advanced(d.add("BUTTON", "Keep copies of downloads untrusted", 3, 500, 78, 290, 22, 40))
+		advanced(d.add("STATIC", "Extra protection", 0, 500, 6, 290, 20, 0))
+		lowBox = advanced(d.add("BUTTON", "Run isolated at low integrity", 3|0x20000, 500, 28, 290, 20, 38))
+		openBox = advanced(d.add("BUTTON", "Isolate apps that open downloads", 3, 500, 48, 290, 20, 39))
+		copyBox = advanced(d.add("BUTTON", "Keep copies of downloads untrusted", 3, 500, 68, 290, 20, 40))
+		libBox = advanced(d.add("BUTTON", "Block downloaded libraries", 3, 500, 88, 290, 20, 41))
 		advanced(d.add("BUTTON", "Export policy...", 0, 16, 416, 150, 30, 5))
 		advanced(d.add("BUTTON", "Import policy...", 0, 176, 416, 150, 30, 6))
 		managedNote = d.add("STATIC", "", 0, 16, 450, 760, 20, 0)
@@ -322,6 +324,7 @@ func showSettings() {
 	check(lowBox, p.LowIntegrity)
 	check(openBox, p.IsolateOnOpen)
 	check(copyBox, !p.NoCopyMarks)
+	check(libBox, p.BlockLibraries)
 	locked := false
 	lock := func(set *uint32, controls ...uintptr) {
 		enable := uintptr(1)

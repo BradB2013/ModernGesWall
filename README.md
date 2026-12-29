@@ -36,12 +36,14 @@ Rules are not saved across reboots; run `apply` again after loading.
 
 - Policy editor: per-application start mode, network and Allow / Read only / Deny / Redirect rules.
 - Extra protection (Settings, Advanced): low integrity for isolated programs (on in new installs), which closes
-  the COM, scheduled task and WMI escapes but stops redirection; isolating a running program that opens an
+  the COM, scheduled task and WMI escapes (registry redirection does not work with it); isolating a running program that opens an
   untrusted document; keeping the untrusted mark on copies. Uninstalling restores the folders
   it marked.
 - Rule library: ready-made application rules to browse and import.
 - `gswctl escape-test`, run isolated, reports which ways out are open.
-- Notifications: light red for blocked, sky blue for redirected, green for allowed.
+- History groups repeated lines and can show network blocks only. Settings can stop trusted
+  programs loading untrusted libraries (off by default).
+- Notifications: cloudy gray for blocked connections, light red for other blocks, sky blue for redirected, green for allowed.
 - File redirection (off by default): changes go to private copies under
   %LOCALAPPDATA%\GswRedirect. Folder listings show isolated programs their private
   copies and new files. Limits: renaming a new file over an original is blocked;
@@ -118,11 +120,11 @@ without the clipboard and window locks (`ui allow` in its application entry).
 - Documents are isolated only when a program is started with their full path on its command
   line (a double-click). A program already running, Store apps opened without a path, and
   browsers are not covered.
-- DLLs loaded from labeled files into trusted processes.
+- DLLs from labeled files load into trusted processes unless "Block downloaded libraries" is on.
 - Inbound network rules.
 - Policy database, management console.
 - Elevated programs cannot be isolated; they are refused.
-- Labels are usually lost when a file is copied.
+- A copy stays labeled only when one thread holds the original open while creating it.
 - Registry rules must use real key names (e.g. ControlSet001, not CurrentControlSet).
 - A newly started trusted process is briefly unprotected from isolated ones.
 - Processes already running when the driver loads count as trusted.

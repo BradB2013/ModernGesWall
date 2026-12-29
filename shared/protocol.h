@@ -33,6 +33,7 @@ typedef struct {
     unsigned int LowIntegrity;   /* isolated programs also run at Windows low integrity */
     unsigned int IsolateOnOpen;  /* a running program is isolated when it opens an untrusted document */
     unsigned int CopyMarks;      /* copies of untrusted files stay untrusted */
+    unsigned int LibraryGuard;   /* trusted programs may not load untrusted libraries */
     unsigned int RootLength;         /* 0 = redirection unavailable */
     GSW_WCHAR Root[GSW_MAX_PATH];    /* store for redirected files */
     unsigned int Count;

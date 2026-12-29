@@ -125,7 +125,7 @@ func place(height int32, corner bool) (int32, int32) {
 	sysParams.Call(0x30 /* work area */, 0, uintptr(unsafe.Pointer(&work)), 0)
 	if corner {
 		bottom := work.Bottom - 8
-		for _, wnd := range []uintptr{popup, redirectPopup, allowedPopup} { // above whichever notifications are up
+		for _, wnd := range []uintptr{popup, redirectPopup, networkPopup, allowedPopup} { // above whichever notifications are up
 			if seen, _, _ := user32.NewProc("IsWindowVisible").Call(wnd); wnd != 0 && seen != 0 {
 				var r rect
 				windowRect.Call(wnd, uintptr(unsafe.Pointer(&r)))

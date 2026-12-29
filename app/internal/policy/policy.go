@@ -32,6 +32,7 @@ type Policy struct {
 	KeysAllowed                  bool // isolated programs may watch the keyboard
 	LowIntegrity, IsolateOnOpen  bool
 	NoCopyMarks                  bool // copies of untrusted files are not marked
+	BlockLibraries               bool // trusted programs may not load untrusted libraries
 	Publishers                   []string
 	Hashes                       []Hash
 	Comments                     []string
@@ -128,6 +129,8 @@ func Parse(text string) *Policy {
 			p.IsolateOnOpen = arg == "on"
 		case verb == "copy-marks":
 			p.NoCopyMarks = arg == "off"
+		case verb == "block-untrusted-libraries":
+			p.BlockLibraries = arg == "on"
 		case verb == "redirect":
 			p.Redirect = arg == "on"
 		case verb == "isolate":
@@ -239,7 +242,8 @@ func (p *Policy) String() string {
 		"keyboard "+word(p.KeysAllowed, "allow", "block"),
 		"low-integrity "+word(p.LowIntegrity, "on", "off"),
 		"isolate-on-open "+word(p.IsolateOnOpen, "on", "off"),
-		"copy-marks "+word(p.NoCopyMarks, "off", "on"))
+		"copy-marks "+word(p.NoCopyMarks, "off", "on"),
+		"block-untrusted-libraries "+word(p.BlockLibraries, "on", "off"))
 	for _, name := range p.Publishers {
 		lines = append(lines, "trust-publisher "+name)
 	}

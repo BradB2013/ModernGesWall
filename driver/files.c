@@ -51,6 +51,7 @@ static void Label(PFILE_OBJECT file)
 #define POST_DOCUMENT    2
 #define POST_COPY_SOURCE 4
 #define POST_COPY_DEST   8
+#define POST_LIBRARY     16
 
 static GSW_CLASS ClassFor(PFLT_CALLBACK_DATA data, PFLT_FILE_NAME_INFORMATION info)
 {
@@ -366,6 +367,23 @@ static void OnUntrustedDocument(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS o
     FltReleaseFileNameInformation(info);
 }
 
+/* A trusted program is loading a library that came from somewhere untrusted: refuse it. */
+static void OnUntrustedLibrary(PFLT_CALLBACK_DATA data, PCFLT_RELATED_OBJECTS objs)
+{
+    HANDLE pid = PsGetCurrentProcessId();
+    PFLT_FILE_NAME_INFORMATION info;
+    if (ProcIsIsolated(pid) || !NT_SUCCESS(FltGetFileNameInformation(data,
+            FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &info)))
+        return;
+    if (FileIsLabeled(objs->FileObject) || FileIsForeign(objs->FileObject, &info->Name)) {
+        LogDeny(GSW_DENY_LIBRARY, pid, &info->Name);
+        FltCancelFileOpen(objs->Instance, objs->FileObject);
+        data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        data->IoStatus.Information = 0;
+    }
+    FltReleaseFileNameInformation(info);
+}
+
 /* What to check after a program that is not isolated has opened a file. */
 static ULONG_PTR Watch(PFLT_CALLBACK_DATA data)
 {
@@ -383,6 +401,11 @@ static ULONG_PTR Watch(PFLT_CALLBACK_DATA data)
         what |= POST_SCRIPT;
     if (gLevel == GSW_LEVEL_ALL && gIsolateOnOpen && reads && !(gDiag & GSW_DIAG_LABELS) && IsReadableDocument(name))
         what |= POST_DOCUMENT;
+    /* the loader asks to execute what it is about to map; reading for an icon does not */
+    if (gLevel == GSW_LEVEL_ALL && gLibraries && !(gDiag & GSW_DIAG_LABELS) &&
+        (access & (FILE_EXECUTE | GENERIC_EXECUTE)) &&
+        (EndsWith(name, L".dll") || EndsWith(name, L".ocx") || EndsWith(name, L".cpl")))
+        what |= POST_LIBRARY;
     /* leave alone anyone negotiating an oplock: looking at the file would break it */
     if (gCopyMarks && !(gDiag & GSW_DIAG_LABELS) &&
         !(options & (FILE_COMPLETE_IF_OPLOCKED | FILE_OPEN_REQUIRING_OPLOCK | FILE_RESERVE_OPFILTER))) {
@@ -542,6 +565,7 @@ static FLT_POSTOP_CALLBACK_STATUS PostCreate(PFLT_CALLBACK_DATA data, PCFLT_RELA
         }
         if (what & POST_DOCUMENT) OnUntrustedDocument(data, objs);
         if (what & POST_SCRIPT) OnUntrustedContent(data, objs);
+        if ((what & POST_LIBRARY) && NT_SUCCESS(data->IoStatus.Status)) OnUntrustedLibrary(data, objs);
         /* a refused open gets no cleanup, so drop what was remembered about it */
         if (!NT_SUCCESS(data->IoStatus.Status)) CopyForget(objs->FileObject);
         return FLT_POSTOP_FINISHED_PROCESSING;
